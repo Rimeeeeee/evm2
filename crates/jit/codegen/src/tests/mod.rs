@@ -13,7 +13,7 @@ use alloy_primitives::{
 };
 use evm2::{
     SpecId,
-    interpreter::{InstrStop, op},
+    interpreter::{InstrStop, MessageKind, op},
 };
 use evm2_jit_builtins::gas;
 
@@ -406,9 +406,17 @@ tests! {
             expected_stack: STACK_WHAT_INTERPRETER_SAYS,
             expected_gas: GAS_WHAT_INTERPRETER_SAYS,
         }),
+        setcodefrom_rejects_foreign_context(@raw {
+            bytecode: &[op::PUSH0, op::SETCODEFROM],
+            spec_id: SpecId::BOGOTA,
+            expected_return: InstrStop::CodeChangeInForeignContext,
+            expected_stack: STACK_WHAT_INTERPRETER_SAYS,
+            expected_gas: GAS_WHAT_INTERPRETER_SAYS,
+        }),
         setcodefrom_invalid_source(@raw {
             bytecode: &[op::PUSH0, op::SETCODEFROM],
             spec_id: SpecId::BOGOTA,
+            modify_message: Some(|message| message.kind = MessageKind::Create),
             expected_return: InstrStop::Stop,
             expected_stack: STACK_WHAT_INTERPRETER_SAYS,
             expected_gas: GAS_WHAT_INTERPRETER_SAYS,
@@ -421,7 +429,7 @@ tests! {
             expected_stack: STACK_WHAT_INTERPRETER_SAYS,
             expected_gas: GAS_WHAT_INTERPRETER_SAYS,
         }),
-        setcodefrom_adopts_code_and_exposes_it_to_extcodesize(@raw {
+        setcodefrom_defers_code_visibility_until_creation_completes(@raw {
             bytecode: &[
                 op::PUSH20,
                 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69,
@@ -429,7 +437,8 @@ tests! {
                 op::SETCODEFROM, op::ADDRESS, op::EXTCODESIZE,
             ],
             spec_id: SpecId::BOGOTA,
-            expected_stack: &[U256::from(1), U256::from(6)],
+            modify_message: Some(|message| message.kind = MessageKind::Create),
+            expected_stack: &[U256::from(1), U256::ZERO],
             expected_gas: GAS_WHAT_INTERPRETER_SAYS,
         }),
         swap16_dup10_selfdestruct_underflow(@raw {

@@ -156,6 +156,7 @@ mod tests {
             Precompiles::base(SpecId::BOGOTA),
         );
         host.set_code_from(&authority, &source, &mut Gas::new(50_000)).unwrap();
+        host.state_mut().commit_pending_codes().unwrap();
         let diff = FrameDiff::capture(&host.state);
         assert_eq!(
             diff.codes,

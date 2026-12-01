@@ -28,7 +28,7 @@ use crate::{
     utils::right_pad,
     version::GasId,
 };
-use alloy_primitives::{Address, Bytes};
+use alloy_primitives::{Address, B256, Bytes};
 
 /// `ecrecover` precompile function. Read more about input and output format in [this module
 /// docs](self).
@@ -56,6 +56,7 @@ pub fn run<T: EvmTypesHost>(
         return Ok(PrecompileOutput::new(Bytes::new()));
     };
     if evm.feature(EvmFeatures::EIP8151) {
+        let digest = B256::from_slice(msg);
         let address = Address::from_word(recovered.into());
         let warm_cost = evm.version().gas_params.get(GasId::WarmStorageReadCost);
         let access_cost = if evm.state().is_account_warm(&address) {
@@ -68,11 +69,13 @@ pub fn run<T: EvmTypesHost>(
         account.warm();
         let code = account.load_code()?;
         let raw = code.original_byte_slice();
-        if !raw.is_empty()
-            && !(raw.len() == EIP7702_BYTECODE_LEN
+        let permitted = raw.is_empty()
+            || (raw.len() == EIP7702_BYTECODE_LEN
                 && raw.starts_with(EIP7702_MAGIC_BYTES)
-                && raw[2] == EIP7702_VERSION)
-        {
+                && raw[2] == EIP7702_VERSION);
+        drop(account);
+        evm.inspect_ecrecover(address, digest, permitted);
+        if !permitted {
             return Ok(PrecompileOutput::new(Bytes::new()));
         }
     }
@@ -273,6 +276,7 @@ mod tests {
         );
         let checkpoint = evm.state().checkpoint();
         assert!(evm.set_code_from(&address, &source, &mut Gas::new(100_000)).unwrap());
+        evm.state_mut().commit_pending_codes().unwrap();
         let mut gas = GasTracker::new(3_200);
         assert!(recover(&mut evm, &input, &mut gas).unwrap().bytes().is_empty());
         let features = evm.version().features;
@@ -282,5 +286,39 @@ mod tests {
             recover(&mut evm, &input, &mut gas).unwrap().bytes(),
             address.into_word().as_slice()
         );
+    }
+    #[derive(Default)]
+    struct RecoveryObserver {
+        reads: alloc::vec::Vec<(Address, B256, bool)>,
+    }
+
+    impl crate::Inspector<crate::BaseEvmTypes> for RecoveryObserver {
+        fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+            self.reads.push((address, digest, permitted));
+        }
+    }
+
+    #[test]
+    fn signer_reads_are_reported_only_after_payment_and_survive_rollback() {
+        let (address, input) = signed_input();
+        for has_code in [false, true] {
+            for budget in [6_099, 6_100] {
+                let code = has_code.then(|| Bytecode::new_legacy(Bytes::from_static(&[0])));
+                let mut evm = recovery_evm(SpecId::BOGOTA, address, code);
+                evm.set_inspector(RecoveryObserver::default());
+                let checkpoint = evm.state().checkpoint();
+                let result = recover(&mut evm, &input, &mut GasTracker::new(budget));
+                assert_eq!(result.is_ok(), budget == 6_100);
+                let features = evm.version().features;
+                evm.state_mut().rollback(checkpoint, features);
+                let observer = evm.clear_inspector_as::<RecoveryObserver>().unwrap();
+                let expected = if budget == 6_100 {
+                    alloc::vec![(address, B256::from_slice(&input[..32]), !has_code)]
+                } else {
+                    alloc::vec![]
+                };
+                assert_eq!(observer.reads, expected);
+            }
+        }
     }
 }

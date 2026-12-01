@@ -1598,3 +1598,34 @@ mod extensions {
         assert_eq!(U256::from_be_slice(&frame.outputs[1]), U256::ONE);
     }
 }
+
+#[test]
+fn setcodefrom_frame_writeback_is_visible_and_atomic_rollback_restores_it() {
+    let mut adopter = vec![0x73];
+    adopter.extend_from_slice(OTHER.as_slice());
+    adopter.extend_from_slice(&[0xa7, 0x50, 0x00]);
+    // Empty calldata returns 42; nonempty calldata reverts.
+    let adopted =
+        [0x36, 0x60, 12, 0x57, 0x60, 42, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3, 0x5b, 0x5f, 0x5f, 0xfd];
+    for atomic in [false, true] {
+        let mut first = frame(FrameMode::Sender, BODY);
+        if atomic {
+            first.flags = alloy_eips::eip8141::ATOMIC_BATCH_FLAG;
+        }
+        let mut second = frame(FrameMode::Sender, BODY);
+        if atomic {
+            second.data = Bytes::from_static(&[1]);
+        }
+        let case = base_case("deferred adoption", &adopter, &adopted, vec![first, second]);
+        let outcome = native(&case).unwrap();
+        assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
+        if atomic {
+            assert_eq!(outcome.receipts[2].status, FrameStatus::Failure);
+            assert_eq!(outcome.accounts[&BODY].code_hash, alloy_primitives::keccak256(&adopter));
+        } else {
+            assert_eq!(outcome.receipts[2].status, FrameStatus::Success);
+            assert_eq!(outcome.outputs[2].as_ref(), U256::from(42).to_be_bytes::<32>());
+            assert_eq!(outcome.accounts[&BODY].code_hash, alloy_primitives::keccak256(adopted));
+        }
+    }
+}

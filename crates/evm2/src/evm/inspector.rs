@@ -9,7 +9,7 @@ use crate::{
 use alloc::{boxed::Box, sync::Arc};
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{Frame, FrameReceipt};
-use alloy_primitives::{Address, Log, U256};
+use alloy_primitives::{Address, B256, Log, U256};
 use auto_impl::auto_impl;
 use core::{mem::ManuallyDrop, ptr};
 
@@ -228,6 +228,11 @@ pub trait Inspector<T: EvmTypesHost>: NonStaticAny {
         let _ = host;
     }
 
+    /// Reports a paid EIP-8151 code-class read, including rejected signers and reverted calls.
+    fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        let _ = (address, digest, permitted);
+    }
+
     /// Starts a frame transaction with its shared payload and prepared gas before frame entry.
     fn frame_transaction_start(
         &mut self,
@@ -379,6 +384,12 @@ impl<T: EvmTypesHost, L: Inspector<T>, R: Inspector<T>> Inspector<T> for (L, R) 
         self.1.selfdestruct(contract, target, value, host);
     }
     #[inline]
+    fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        self.0.ecrecover(address, digest, permitted);
+        self.1.ecrecover(address, digest, permitted);
+    }
+
+    #[inline]
     fn frame_transaction_start(
         &mut self,
         tx: &Arc<TxEip8141>,
@@ -505,6 +516,13 @@ impl<T: EvmTypesHost, I: Inspector<T>> Inspector<T> for Option<I> {
             inspector.selfdestruct(contract, target, value, host);
         }
     }
+    #[inline]
+    fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        if let Some(inspector) = self {
+            inspector.ecrecover(address, digest, permitted);
+        }
+    }
+
     #[inline]
     fn frame_transaction_start(
         &mut self,

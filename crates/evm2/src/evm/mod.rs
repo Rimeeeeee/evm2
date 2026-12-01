@@ -181,9 +181,9 @@ mod state;
 pub use state::AccountExtension;
 pub use state::{
     AccountChangeRef, AccountChanges, AccountFlags, AccountHandle, AccountInfo,
-    BlockStateAccumulator, JournalEntry, NoopChangeSink, PendingState, State, StateChangeSink,
-    StateChangeSource, StateCheckpoint, StateInner, StateSnapshot, StorageChange, StorageHandle,
-    StorageOverlay, StorageSlot, StorageSlotHandle, Tee, Tracked, TxStateChanges,
+    BlockStateAccumulator, JournalEntry, NoopChangeSink, PendingCode, PendingState, State,
+    StateChangeSink, StateChangeSource, StateCheckpoint, StateInner, StateSnapshot, StorageChange,
+    StorageHandle, StorageOverlay, StorageSlot, StorageSlotHandle, Tee, Tracked, TxStateChanges,
 };
 
 pub(crate) mod prewarm_set;
@@ -1589,6 +1589,8 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         }
         if !success {
             self.state.rollback(checkpoint, self.features);
+        } else if message.depth == self.initial_call_depth() {
+            self.state.commit_pending_codes()?;
         }
         result
     }
@@ -1830,16 +1832,24 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     ) -> Result<MessageResult<T>, ExecutionError> {
         let code_adoption = self.feature(EvmFeatures::EIP8298);
         let adopted = if stop.is_success() && code_adoption {
-            let mut account = self.state.account(address)?;
-            if account.is_empty_code_hash() {
-                None
-            } else {
-                Some(account.load_code()?.original_bytes())
-            }
+            self.state.pending_code(address).map(|code| code.code.original_bytes())
         } else {
             None
         };
+        if adopted.is_some() && !output.is_empty() {
+            self.state.rollback(checkpoint, self.features);
+            gas.tracker_mut().set_remaining(0);
+            return Ok(MessageResultExt {
+                stop: InstrStop::CreateCodeAdoptionWithReturn,
+                gas: *gas.tracker(),
+                output: Bytes::new(),
+                created_address: None,
+                ext: T::MessageResultExt::default(),
+                _non_exhaustive: (),
+            });
+        }
         let output = if let Some(output) = adopted {
+            self.state.commit_pending_code(address)?;
             output
         } else if stop.is_success() {
             if let Err(stop) = self.validate_create_output(&mut gas, &mut output) {
@@ -2373,6 +2383,24 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         self.frame_tx.as_ref()?.event_data(&self.state, index)
     }
 
+    fn check_code_adoption(&mut self, message: &Message<T>) -> Result<(), HostError> {
+        let code = self.state.account(&message.destination)?.load_code()?;
+        let permitted = if code.original_byte_slice().is_empty() {
+            message.kind.is_create()
+        } else {
+            let expected = if let Some(delegate) = code.eip7702_address() {
+                self.state.account(&delegate)?.code_hash()
+            } else {
+                code.hash_slow()
+            };
+            message.code.hash_slow() == expected
+        };
+        if !permitted {
+            return Err(InstrStop::CodeChangeInForeignContext.into());
+        }
+        Ok(())
+    }
+
     fn set_code_from(
         &mut self,
         contract: &Address,
@@ -2415,11 +2443,15 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         };
         gas.spend(warm)?;
         let write = self.version().gas_params.get(GasId::SetCodeFromWrite);
-        let mut account = self.state.account(contract)?;
-        if account.code_hash() != hash {
+        let previous = if let Some(pending) = self.state.pending_code(contract) {
+            pending.hash
+        } else {
+            self.state.account(contract)?.code_hash()
+        };
+        if previous != hash {
             gas.spend(write)?;
-            account.adopt_code(hash, code);
         }
+        self.state.record_pending_code(*contract, state::PendingCode { hash, code });
         Ok(true)
     }
 
@@ -2591,6 +2623,14 @@ fn eip7708_transfer_log(from: &Address, to: &Address, value: &Word) -> Option<Lo
     ))
 }
 
+impl<T: EvmTypesHost> Evm<'_, T> {
+    pub(crate) fn inspect_ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        if let Some(inspector) = self.inspector.as_mut() {
+            inspector.as_dyn_mut().ecrecover(address, digest, permitted);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2655,7 +2695,7 @@ mod tests {
         assert_eq!(gas.spent(), 12_200);
         assert_eq!(
             evm.state.account(&destination).unwrap().load_code().unwrap().original_byte_slice(),
-            [op::STOP]
+            [op::INVALID]
         );
         let mut gas = Gas::new(50_000);
         assert!(evm.set_code_from(&destination, &source, &mut gas).unwrap());
@@ -2722,6 +2762,7 @@ mod tests {
         let destination = Address::repeat_byte(0x22);
         let checkpoint = evm.state.checkpoint();
         evm.set_code_from(&destination, &source, &mut Gas::new(50_000)).unwrap();
+        evm.state.commit_pending_codes().unwrap();
         assert!(
             evm.state
                 .transaction_changes()
@@ -2747,7 +2788,7 @@ mod tests {
     }
 
     #[test]
-    fn setcodefrom_uses_execution_destination_and_keeps_loaded_code_running() {
+    fn setcodefrom_rejects_foreign_delegate_code_before_source_access() {
         let source = Address::repeat_byte(0x11);
         let destination = Address::repeat_byte(0x22);
         let proxy = Address::repeat_byte(0x66);
@@ -2777,18 +2818,9 @@ mod tests {
                 assert_eq!(result.stop, InstrStop::StateChangeDuringStaticCall);
                 assert!(!evm.state.is_account_warm(&source));
             } else {
-                assert!(result.stop.is_success());
-                assert_eq!(evm.state.get_storage(&destination, &Word::ZERO), Some(Word::from(7)));
-                assert!(evm.state.account(&proxy).unwrap().is_empty_code_hash());
-                assert_eq!(
-                    evm.state
-                        .account(&destination)
-                        .unwrap()
-                        .load_code()
-                        .unwrap()
-                        .original_byte_slice(),
-                    [op::STOP]
-                );
+                assert_eq!(result.stop, InstrStop::CodeChangeInForeignContext);
+                assert!(!evm.state.is_account_warm(&source));
+                assert_eq!(evm.state.get_storage(&destination, &Word::ZERO), None);
             }
         }
     }
@@ -2799,6 +2831,7 @@ mod tests {
         let source = Address::repeat_byte(0x11);
         let destination = Address::repeat_byte(0x22);
         evm.set_code_from(&destination, &source, &mut Gas::new(50_000)).unwrap();
+        evm.state.commit_pending_codes().unwrap();
         let mut streamed = BalContext::new().with_bal_builder();
         streamed.set_bal_index(BlockAccessIndex::new(1));
         evm.state.transaction_changes().visit(&mut streamed).unwrap();
@@ -2817,7 +2850,7 @@ mod tests {
     }
 
     #[test]
-    fn setcodefrom_initcode_ignores_returned_code_and_reports_adoption() {
+    fn setcodefrom_initcode_rejects_nonempty_return_after_adoption() {
         let mut evm = code_adoption_evm();
         let destination = Address::repeat_byte(0x44);
         let mut initcode = Vec::new();
@@ -2842,12 +2875,199 @@ mod tests {
             ..MessageExt::default()
         };
         let result = evm.execute_message(&mut message).unwrap();
+        assert_eq!(result.stop, InstrStop::CreateCodeAdoptionWithReturn);
+        assert!(result.output.is_empty());
+        assert_eq!(result.gas.remaining(), 0);
+        assert!(evm.state.account(&destination).unwrap().is_empty_code_hash());
+    }
+
+    #[test]
+    fn setcodefrom_keeps_code_visible_until_outermost_success() {
+        let source = Address::repeat_byte(0x11);
+        let destination = Address::repeat_byte(0x22);
+        let mut code = Vec::new();
+        push_address(&mut code, &source);
+        code.extend_from_slice(&[
+            op::SETCODEFROM,
+            op::POP,
+            op::ADDRESS,
+            op::EXTCODEHASH,
+            op::PUSH0,
+            op::MSTORE,
+            op::PUSH1,
+            32,
+            op::PUSH0,
+            op::RETURN,
+        ]);
+        let code = legacy_bytecode(code);
+        let old_hash = code.hash_slow();
+        let mut evm = code_adoption_evm();
+        evm.state.account(&destination).unwrap().set_code_slow(code.clone());
+        let mut message = MessageExt {
+            destination,
+            call_target: destination,
+            code_address: destination,
+            code,
+            gas_limit: 50_000,
+            ..Default::default()
+        };
+        let result = evm.execute_message(&mut message).unwrap();
         assert_eq!(result.stop, InstrStop::Return);
-        assert_eq!(result.output.as_ref(), &[op::STOP]);
+        assert_eq!(result.output.as_ref(), old_hash.as_slice());
         assert_eq!(
-            evm.state.account(&destination).unwrap().load_code().unwrap().original_byte_slice(),
-            [op::STOP]
+            evm.state.account(&destination).unwrap().code_hash(),
+            legacy_bytecode(vec![op::STOP]).hash_slow()
         );
+        assert!(evm.state.pending_code(&destination).is_none());
+    }
+
+    #[test]
+    fn setcodefrom_pending_changes_restore_across_nested_and_outer_rollback() {
+        let mut evm = code_adoption_evm();
+        let destination = Address::repeat_byte(0x22);
+        let source = Address::repeat_byte(0x11);
+        let original = evm.state.account(&destination).unwrap().code_hash();
+        let outer = evm.state.checkpoint();
+        evm.set_code_from(&destination, &source, &mut Gas::new(50_000)).unwrap();
+        let inner = evm.state.checkpoint();
+        evm.set_code_from(&destination, &destination, &mut Gas::new(50_000)).unwrap();
+        assert_eq!(evm.state.pending_code(&destination).unwrap().hash, original);
+        evm.state.rollback(inner, evm.features);
+        assert_ne!(evm.state.pending_code(&destination).unwrap().hash, original);
+        evm.state.commit_pending_codes().unwrap();
+        evm.state.rollback(outer, evm.features);
+        assert_eq!(evm.state.account(&destination).unwrap().code_hash(), original);
+        assert!(evm.state.pending_code(&destination).is_none());
+    }
+
+    #[test]
+    fn setcodefrom_restoring_own_hash_has_no_bal_code_change() {
+        let mut evm = code_adoption_evm();
+        let destination = Address::repeat_byte(0x22);
+        evm.set_code_from(&destination, &Address::repeat_byte(0x11), &mut Gas::new(50_000))
+            .unwrap();
+        let mut gas = Gas::new(50_000);
+        evm.set_code_from(&destination, &destination, &mut gas).unwrap();
+        assert_eq!(gas.spent(), 12_200);
+        evm.state.commit_pending_codes().unwrap();
+        assert!(evm.state.transaction_changes().account_changes().all(|change| {
+            change.original.map(|account| account.code_hash)
+                == change.current.map(|account| account.code_hash)
+                && !change.code_adopted
+        }));
+    }
+
+    #[test]
+    fn setcodefrom_own_code_checks_cover_regular_delegated_and_creation_contexts() {
+        let destination = Address::repeat_byte(0x22);
+        let delegate = Address::repeat_byte(0x66);
+        let own = legacy_bytecode(vec![op::STOP]);
+        let foreign = legacy_bytecode(vec![op::INVALID]);
+        for delegated in [false, true] {
+            let mut evm = code_adoption_evm();
+            if delegated {
+                evm.state.account(&destination).unwrap().set_delegation(delegate);
+                evm.state.account(&delegate).unwrap().set_code_slow(own.clone());
+            } else {
+                evm.state.account(&destination).unwrap().set_code_slow(own.clone());
+            }
+            for kind in [MessageKind::Call, MessageKind::DelegateCall, MessageKind::CallCode] {
+                for (code, allowed) in [(own.clone(), true), (foreign.clone(), false)] {
+                    let message = MessageExt {
+                        kind,
+                        destination,
+                        code,
+                        code_address: delegate,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        evm.check_code_adoption(&message),
+                        if allowed {
+                            Ok(())
+                        } else {
+                            Err(HostError::Halt(InstrStop::CodeChangeInForeignContext))
+                        }
+                    );
+                }
+            }
+        }
+        let mut evm = code_adoption_evm();
+        for kind in [
+            MessageKind::Create,
+            MessageKind::Create2,
+            MessageKind::DelegateCall,
+            MessageKind::CallCode,
+        ] {
+            let message = MessageExt {
+                kind,
+                destination: delegate,
+                code: foreign.clone(),
+                ..Default::default()
+            };
+            assert_eq!(
+                evm.check_code_adoption(&message),
+                if kind.is_create() {
+                    Ok(())
+                } else {
+                    Err(HostError::Halt(InstrStop::CodeChangeInForeignContext))
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn setcodefrom_creation_with_empty_return_installs_adopted_code() {
+        let mut evm = code_adoption_evm();
+        let destination = Address::repeat_byte(0x44);
+        let mut code = Vec::new();
+        push_address(&mut code, &Address::repeat_byte(0x11));
+        code.extend_from_slice(&[op::SETCODEFROM, op::POP, op::STOP]);
+        let mut message = MessageExt {
+            kind: MessageKind::Create,
+            destination,
+            gas_limit: 50_000,
+            code: legacy_bytecode(code),
+            ..Default::default()
+        };
+        let result = evm.execute_message(&mut message).unwrap();
+        assert_eq!(result.stop, InstrStop::Stop);
+        assert_eq!(result.created_address, Some(destination));
+        assert_eq!(result.output.as_ref(), &[op::STOP]);
+        assert!(evm.state.pending_code(&destination).is_none());
+    }
+
+    #[test]
+    fn setcodefrom_retains_source_bytes_and_nested_adoptions_wait_for_outer_frame() {
+        let source = Address::repeat_byte(0x11);
+        let destination = Address::repeat_byte(0x22);
+        let mut evm = code_adoption_evm();
+        let mut code = Vec::new();
+        push_address(&mut code, &source);
+        code.extend_from_slice(&[op::SETCODEFROM, op::STOP]);
+        let code = legacy_bytecode(code);
+        let original = code.hash_slow();
+        evm.state.account(&destination).unwrap().set_code_slow(code.clone());
+        let mut message = MessageExt {
+            depth: 1,
+            destination,
+            call_target: destination,
+            code_address: destination,
+            code,
+            gas_limit: 50_000,
+            ..Default::default()
+        };
+        assert_eq!(evm.execute_message(&mut message).unwrap().stop, InstrStop::Stop);
+        assert_eq!(evm.state.account(&destination).unwrap().code_hash(), original);
+        evm.state.account(&source).unwrap().set_code_slow(legacy_bytecode(vec![op::INVALID]));
+        let snapshot = evm.state.snapshot();
+        let mut restored = snapshot.into_state(InMemoryDB::default());
+        restored.commit_pending_codes().unwrap();
+        assert_eq!(
+            restored.account(&destination).unwrap().load_code().unwrap().original_byte_slice(),
+            &[op::STOP]
+        );
+        evm.state.clear_transaction_state();
+        assert!(evm.state.pending_code(&destination).is_none());
     }
 
     #[test]
@@ -2870,6 +3090,7 @@ mod tests {
         assert!(!evm.state.account(&destination).unwrap().is_destructed());
         evm.state.rollback(checkpoint, evm.features);
         assert_eq!(evm.state.account(&destination).unwrap().balance(), Word::from(7));
+        evm.state.commit_pending_codes().unwrap();
         evm.state.finalize_transaction_(Version::base(SpecId::BOGOTA));
         assert_eq!(
             evm.state.account(&destination).unwrap().load_code().unwrap().original_byte_slice(),

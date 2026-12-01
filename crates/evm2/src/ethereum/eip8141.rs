@@ -400,6 +400,9 @@ fn validate_structure(tx: &TxEip8141, assertions: bool) -> HandlerResult<()> {
     }
     alloy_eips::eip8141::validate_proof_prefix(&tx.frames)
         .map_err(|_| invalid(FrameTransactionError::InvalidProofFrame))?;
+    if alloy_eips::eip8141::has_unapprovable_sender(&tx.frames) {
+        return Err(invalid(FrameTransactionError::SenderNotApproved));
+    }
     let mut expiry = false;
     for (index, frame) in tx.frames.iter().enumerate() {
         let previous_atomic = index > 0 && tx.frames[index - 1].is_atomic_batch();

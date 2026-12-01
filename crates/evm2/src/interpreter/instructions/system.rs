@@ -557,6 +557,8 @@ pub fn create_with<T: EvmTypesHost>(
 #[instruction(dynamic_gas)]
 pub fn setcodefrom(cx: _, [source]: [Word]) -> Result<out> {
     require_non_staticcall(cx.state)?;
+    let message = cx.state.message();
+    cx.state.host().check_code_adoption(message).map_err(|error| cx.state.fail(error))?;
     let source = source.to_address();
     let destination = cx.state.message().destination;
     let adopted = cx

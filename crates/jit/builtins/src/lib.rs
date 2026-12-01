@@ -994,10 +994,12 @@ pub unsafe fn __revmc_builtin_setcodefrom<T: EvmTypesHost>(
     source: &mut EvmWord,
 ) -> BuiltinResult {
     require_non_staticcall(ecx)?;
+    let message = ecx.message();
     let destination = ecx.message().destination;
     let address = source.to_address();
     // SAFETY: The context exclusively owns the interpreter borrow; its gas is stored separately.
     let interpreter = unsafe { ecx.interpreter.as_mut() };
+    interpreter.host().check_code_adoption(message).map_err(|error| interpreter.fail(error))?;
     let adopted = interpreter
         .host()
         .set_code_from(&destination, &address, &mut ecx.gas)

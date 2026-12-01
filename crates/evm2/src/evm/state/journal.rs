@@ -1,8 +1,8 @@
 //! Revert journal and checkpoint types.
 
 use super::{AccountFlags, AccountInfo};
-use crate::interpreter::Word;
-use alloy_primitives::Address;
+use crate::{bytecode::Bytecode, interpreter::Word};
+use alloy_primitives::{Address, B256};
 
 /// State checkpoint for reverting state changes.
 #[allow(missing_copy_implementations)]
@@ -67,6 +67,13 @@ pub enum JournalEntry {
         /// Previous transient storage value.
         previous: Option<Word>,
     },
+    /// Pending adoption changed, including a deferred write at a frame boundary.
+    PendingCode {
+        /// Account adopting code.
+        address: Address,
+        /// Adoption before this change.
+        previous: Option<PendingCode>,
+    },
     /// Storage slot was warmed by EIP-2929 access tracking.
     StorageWarmed {
         /// Account address.
@@ -74,6 +81,15 @@ pub enum JournalEntry {
         /// Storage key.
         key: Word,
     },
+}
+
+/// Existing bytecode retained until a deferred adoption is written.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCode {
+    /// Hash captured when SETCODEFROM validates its source.
+    pub hash: B256,
+    /// Bytecode for that hash, retained independently of subsequent source changes.
+    pub code: Bytecode,
 }
 
 #[cfg(test)]
