@@ -687,3 +687,39 @@ mod tests {
         assert!(warm.is_cold(&long));
     }
 }
+
+/// Pure secp256k1 verifier at the provisional Devnet 3 address.
+#[allow(non_snake_case)]
+pub const fn FRAME_SECP256K1_VERIFIER<T: EvmTypesHost>() -> Precompile<T> {
+    Precompile::new(
+        alloy_eips::eip8141::SECP256K1_VERIFIER,
+        PrecompileId::FrameSecp256k1,
+        |evm, message, gas| {
+            crate::precompiles::frame_verifiers::secp256k1(evm.message_input(message), gas)
+        },
+    )
+}
+
+/// Pure P-256 verifier at the provisional Devnet 3 address.
+#[allow(non_snake_case)]
+pub const fn FRAME_P256_VERIFIER<T: EvmTypesHost>() -> Precompile<T> {
+    Precompile::new(
+        alloy_eips::eip8141::P256_VERIFIER,
+        PrecompileId::FrameP256,
+        |evm, message, gas| {
+            crate::precompiles::frame_verifiers::p256(evm.message_input(message), gas)
+        },
+    )
+}
+
+/// Pure leanSPHINCS verifier at the provisional Devnet 3 address.
+#[allow(non_snake_case)]
+pub const fn FRAME_LEANSPHINCS_VERIFIER<T: EvmTypesHost>() -> Precompile<T> {
+    Precompile::new(
+        alloy_eips::eip8141::LEANSPHINCS_VERIFIER,
+        PrecompileId::FrameLeanSphincs,
+        |evm, message, gas| {
+            crate::precompiles::frame_verifiers::leansphincs(evm.message_input(message), gas)
+        },
+    )
+}
