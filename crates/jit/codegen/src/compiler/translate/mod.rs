@@ -1216,6 +1216,9 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
             op::CREATE2 => {
                 self.create_common(CreateKind::Create2);
             }
+            op::TCREATE => {
+                self.create_common(CreateKind::TCreate);
+            }
 
             op::STATICCALL => {
                 self.call_common(CallKind::StaticCall);
@@ -1518,7 +1521,7 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
         }
     }
 
-    /// Builds a `CREATE` or `CREATE2` instruction.
+    /// Builds a `CREATE`, `CREATE2` or `TCREATE` instruction.
     fn create_common(&mut self, create_kind: CreateKind) {
         let sp = self.sp_after_inputs();
         let create_kind = self.bcx.iconst(self.i8_type, create_kind as i64);

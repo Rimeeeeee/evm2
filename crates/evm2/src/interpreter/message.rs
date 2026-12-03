@@ -24,13 +24,15 @@ pub enum MessageKind {
     Create2,
     /// `STATICCALL` message.
     StaticCall,
+    /// Transient contract creation (EIP-8360).
+    TCreate,
 }
 
 impl MessageKind {
-    /// Returns `true` if the message is CREATE or CREATE2.
+    /// Returns `true` for CREATE, CREATE2, or TCREATE.
     #[inline]
     pub const fn is_create(&self) -> bool {
-        matches!(self, Self::Create | Self::Create2)
+        matches!(self, Self::Create | Self::Create2 | Self::TCreate)
     }
 }
 
@@ -57,7 +59,7 @@ pub struct MessageExt<E = ()> {
     /// The account this message targets.
     ///
     /// Its meaning depends on [`MessageExt::kind`]: for call-family messages it is the account
-    /// whose context is executed; for `CREATE`/`CREATE2` it is the address of the
+    /// whose context is executed; for creation messages it is the address of the
     /// yet-to-be-created contract, derived when the message is constructed (from the creator
     /// and nonce, or from the salt and init-code hash).
     pub destination: Address,
@@ -85,7 +87,7 @@ pub struct MessageExt<E = ()> {
     /// Whether the immediate caller frame is executing in a static context. Combined with a
     /// `STATICCALL` kind, this determines whether the new frame is static.
     pub caller_is_static: bool,
-    /// CREATE2 salt. Ignored for other message kinds.
+    /// CREATE2 or TCREATE salt. Ignored for other message kinds.
     pub salt: B256,
     /// EVM type-specific extension data.
     pub ext: E,
@@ -162,8 +164,8 @@ impl<E> MessageExt<E> {
 /// Derives the contract address a create message deploys to, i.e. its
 /// [`destination`](MessageExt::destination).
 ///
-/// `nonce` is the creator's (pre-bump) nonce and is only used by the `CREATE` scheme; `CREATE2`
-/// derives the address from `salt` and the initcode hash instead.
+/// `nonce` is the creator's (pre-bump) nonce and is only used by the `CREATE` scheme; `CREATE2` and
+/// `TCREATE` derive the address from `salt` and the initcode hash instead.
 #[inline]
 pub fn derive_create_destination(
     kind: MessageKind,
@@ -174,6 +176,14 @@ pub fn derive_create_destination(
 ) -> Address {
     match kind {
         MessageKind::Create2 => caller.create2(salt, keccak256(init_code)),
+        MessageKind::TCreate => {
+            let mut preimage = [0u8; 85];
+            preimage[0] = 0xfe;
+            preimage[1..21].copy_from_slice(caller.as_slice());
+            preimage[21..53].copy_from_slice(salt.as_slice());
+            preimage[53..].copy_from_slice(keccak256(init_code).as_slice());
+            Address::from_slice(&keccak256(preimage)[12..])
+        }
         _ => caller.create(nonce),
     }
 }

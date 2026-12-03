@@ -1,4 +1,4 @@
-use super::{Gas, GasTracker, InstrStop, Message, Result, Word};
+use super::{Gas, GasTracker, InstrStop, Message, MessageKind, Result, Word};
 use crate::{
     BaseEvmTypes, DatabaseError, EvmTypesHost, ExecutionConfig, ExecutionError, HostError, SpecId,
     env::{BlockEnv, TxEnv},
@@ -109,6 +109,15 @@ impl<E> MessageResultExt<E> {
     }
 }
 
+/// Additional state-gas accounting for a value transfer involving a transient account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransferStateGas {
+    /// State gas charged for the receiving transient account's new balance.
+    pub charge: u64,
+    /// State gas spendable by the current frame when the sending balance becomes zero.
+    pub refill: u64,
+}
+
 /// External host operations.
 pub trait Host<T: EvmTypesHost> {
     /// Returns the active base specification ID.
@@ -185,6 +194,28 @@ pub trait Host<T: EvmTypesHost> {
         &mut self,
         message: &mut Message<T>,
     ) -> Result<MessageResult<T>, ExecutionError>;
+
+    /// Executes a child whose calling opcode already metered value-transfer state gas.
+    /// The host still transfers value and journals ownership in the child's rollback scope.
+    fn execute_prepaid_message(
+        &mut self,
+        message: &mut Message<T>,
+    ) -> Result<MessageResult<T>, ExecutionError> {
+        self.execute_message(message)
+    }
+
+    /// Plans transfer state gas before child gas is forwarded, without changing balances or
+    /// frame charge ownership. The actual transfer journals ownership in the child's scope.
+    fn value_transfer_state_gas(
+        &mut self,
+        _kind: MessageKind,
+        _from: Address,
+        _to: Address,
+        _value: Word,
+        _depth: u16,
+    ) -> Result<TransferStateGas, HostError> {
+        Ok(TransferStateGas::default())
+    }
 
     /// Whether the active transaction uses independent frame budgets.
     fn frame_transaction_active(&self) -> bool {

@@ -444,6 +444,7 @@ fn try_range_fold(
         | op::RETURN
         | op::DELEGATECALL
         | op::CREATE2
+        | op::TCREATE
         | op::STATICCALL
         | op::REVERT
         | op::INVALID

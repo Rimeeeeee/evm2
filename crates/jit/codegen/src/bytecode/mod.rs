@@ -798,7 +798,7 @@ impl<'a> Bytecode<'a> {
                 Some((operand(0).zip(operand(1)).map(|(dst, src)| dst.max(src)), operand(2))),
                 None,
             ],
-            op::CREATE | op::CREATE2 => [Some((operand(1), operand(2))), None],
+            op::CREATE | op::CREATE2 | op::TCREATE => [Some((operand(1), operand(2))), None],
             op::CALL | op::CALLCODE => {
                 [Some((operand(3), operand(4))), Some((operand(5), operand(6)))]
             }
@@ -1225,6 +1225,7 @@ impl InstData {
             | op::CALLCODE
             | op::DELEGATECALL
             | op::CREATE2
+            | op::TCREATE
             | op::STATICCALL => true,
             // EIP-2200 rejects SSTORE when the remaining gas is at most the call stipend, and
             // EIP-2929 skips cold host loads when the remaining gas cannot cover their cost. The

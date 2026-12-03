@@ -124,7 +124,8 @@ use crate::{
     env::{BlockEnv, TxEnv},
     interpreter::{
         Gas, GasTracker, Host, InstrStop, Interpreter, InterpreterPool, Memory, Message,
-        MessageKind, MessageResult, MessageResultExt, Word, create_preaccess_failure,
+        MessageKind, MessageResult, MessageResultExt, TransferStateGas, Word,
+        create_preaccess_failure,
     },
     registry::{HandlerResult, TxRegistry},
     trustme,
@@ -1568,6 +1569,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
         halted: Option<MessageResult<T>>,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if self.current_frame.is_none() {
             self.interpreter_pool.trim();
@@ -1577,11 +1579,11 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             rt.enter_scope();
         }
         let result = if self.inspector.is_some() {
-            self.execute_message_inspected(message, &mut checkpoint, halted)
+            self.execute_message_inspected(message, &mut checkpoint, halted, value_transfer_prepaid)
         } else if let Some(halted) = halted {
             Ok(halted)
         } else {
-            self.execute_message_impl(message, &mut checkpoint)
+            self.execute_message_impl(message, &mut checkpoint, value_transfer_prepaid)
         };
         let success = result.as_ref().is_ok_and(|r| r.stop.is_success());
         if let Some(rt) = &mut self.frame_tx {
@@ -1600,18 +1602,19 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
         rollback_checkpoint: &mut StateCheckpoint,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if let Some(result) = self.execute_default_frame(message)? {
             return Ok(result);
         }
         let mut result = match message.kind {
-            MessageKind::Create | MessageKind::Create2 => {
-                self.execute_create_message(message, rollback_checkpoint)
+            MessageKind::Create | MessageKind::Create2 | MessageKind::TCreate => {
+                self.execute_create_message(message, rollback_checkpoint, value_transfer_prepaid)
             }
             MessageKind::Call
             | MessageKind::CallCode
             | MessageKind::DelegateCall
-            | MessageKind::StaticCall => self.execute_call_message(message),
+            | MessageKind::StaticCall => self.execute_call_message(message, value_transfer_prepaid),
         }?;
         // Settle the returning frame's gas for its stop reason at this single exit,
         // rather than in each result builder, so every consumer (parent
@@ -1633,12 +1636,17 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         message: &'frame mut Message<T>,
         rollback_checkpoint: &mut StateCheckpoint,
         halted: Option<MessageResult<T>>,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         let guard = self.enter_execution();
         let Some(inspector) = guard.evm.active_inspector() else {
             return match halted {
                 Some(result) => Ok(result),
-                None => guard.evm.execute_message_impl(message, rollback_checkpoint),
+                None => guard.evm.execute_message_impl(
+                    message,
+                    rollback_checkpoint,
+                    value_transfer_prepaid,
+                ),
             };
         };
         // SAFETY: The inspector is stored in `self`; the execution guard prevents inspector
@@ -1690,9 +1698,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         } else if let Some(halted) = halted {
             Ok(halted)
         } else {
-            inspected
-                .map(Ok)
-                .unwrap_or_else(|| guard.evm.execute_message_impl(message, rollback_checkpoint))
+            inspected.map(Ok).unwrap_or_else(|| {
+                guard.evm.execute_message_impl(message, rollback_checkpoint, value_transfer_prepaid)
+            })
         };
 
         if let Ok(result) = &mut result {
@@ -1722,6 +1730,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
         rollback_checkpoint: &mut StateCheckpoint,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if let Err(error) = self.prepare_create_message(message) {
             return match error {
@@ -1745,16 +1754,33 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
                 HostError::Execution(error) => Err(error),
             };
         }
+        let mut initial_gas =
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir);
+        if self.feature(EvmFeatures::EIP8360) && !message.value.is_zero() {
+            initial_gas.tracker_mut().set_isolated_state(self.frame_tx.is_some());
+            if let Err(error) = self.meter_transient_transfer(
+                (!value_transfer_prepaid).then_some(&mut initial_gas),
+                &message.caller,
+                &message.destination,
+                &message.value,
+            ) {
+                self.state.rollback(checkpoint, self.features);
+                return match error {
+                    HostError::Halt(stop) => Ok(MessageResultExt {
+                        stop,
+                        gas: *initial_gas.tracker(),
+                        ..MessageResultExt::default()
+                    }),
+                    HostError::Execution(error) => Err(error),
+                };
+            }
+        }
         // Empty initcode deploys an empty contract without executing the bytecode's padding STOP.
         let (stop, gas, output) = if message.code.is_empty() {
-            (
-                InstrStop::Stop,
-                Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
-                Bytes::new(),
-            )
+            (InstrStop::Stop, initial_gas, Bytes::new())
         } else {
             let input = core::mem::take(&mut message.input);
-            let result = self.run_frame(message, checkpoint.clone());
+            let result = self.run_frame(message, checkpoint.clone(), initial_gas);
             message.input = input;
             let stop = result?;
             let interp = self.interpreter_pool.last_mut().unwrap();
@@ -1765,6 +1791,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
 
     #[inline(never)]
     fn prepare_create_message(&mut self, message: &mut Message<T>) -> Result<(), HostError> {
+        if message.kind == MessageKind::TCreate && !self.feature(EvmFeatures::EIP8360) {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
         let initial_call_depth = self.initial_call_depth;
         let max_depth = self.max_call_depth();
         if message.depth > initial_call_depth && message.depth <= max_depth {
@@ -1779,7 +1808,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             ) {
                 return Err(stop.into());
             }
-            caller.bump_nonce();
+            if message.kind != MessageKind::TCreate {
+                caller.bump_nonce();
+            }
         } else {
             // A too-deep create fails on depth alone, without reading the creator.
             let info = if message.depth <= max_depth && message.value > 0 {
@@ -1808,12 +1839,21 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
 
     #[inline(never)]
     fn create_message_account(&mut self, message: &Message<T>) -> Result<(), HostError> {
-        self.state.create_account(
-            &message.caller,
-            &message.destination,
-            &message.value,
-            self.features,
-        )??;
+        if message.kind == MessageKind::TCreate {
+            self.state.create_transient_account(
+                &message.caller,
+                &message.destination,
+                &message.value,
+                self.features,
+            )??;
+        } else {
+            self.state.create_account(
+                &message.caller,
+                &message.destination,
+                &message.value,
+                self.features,
+            )??;
+        }
 
         self.log_eip7708_transfer(&message.caller, &message.destination, &message.value);
         Ok(())
@@ -1842,7 +1882,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         let output = if let Some(output) = adopted {
             output
         } else if stop.is_success() {
-            if let Err(stop) = self.validate_create_output(&mut gas, &mut output) {
+            let transient = self.feature(EvmFeatures::EIP8360)
+                && self.state.account(address)?.is_transient_created();
+            if let Err(stop) = self.validate_create_output_kind(&mut gas, &mut output, transient) {
                 self.state.rollback(checkpoint, self.features);
                 return Ok(MessageResultExt {
                     stop,
@@ -1879,7 +1921,12 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         })
     }
 
-    fn validate_create_output(&self, gas: &mut Gas, output: &mut Bytes) -> Result<(), InstrStop> {
+    fn validate_create_output_kind(
+        &self,
+        gas: &mut Gas,
+        output: &mut Bytes,
+        transient: bool,
+    ) -> Result<(), InstrStop> {
         if self.feature(EvmFeatures::CODE_SIZE_CHECK) && output.len() > self.version().max_code_size
         {
             return Err(InstrStop::CreateContractSizeLimit);
@@ -1888,9 +1935,13 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             return Err(InstrStop::CreateContractStartingWithEF);
         }
 
-        let code_deposit_gas = output
-            .len()
-            .saturating_mul(self.version().gas_params.get(GasId::CodeDepositCost) as usize);
+        let code_deposit_gas = if transient {
+            0
+        } else {
+            output
+                .len()
+                .saturating_mul(self.version().gas_params.get(GasId::CodeDepositCost) as usize)
+        };
         let code_deposit_gas = u64::try_from(code_deposit_gas).unwrap_or(u64::MAX);
         if gas.remaining() < code_deposit_gas {
             if self.feature(EvmFeatures::EIP2) {
@@ -1911,7 +1962,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             let params = &self.version().gas_params;
             gas.spend(params.keccak256_word_cost(output.len()))?;
             let code_deposit_state_gas = params.code_deposit_state_gas(output.len());
-            if code_deposit_state_gas > 0 {
+            if !transient && code_deposit_state_gas > 0 {
                 gas.spend_state(code_deposit_state_gas)?;
             }
         }
@@ -1922,6 +1973,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     fn execute_call_message(
         &mut self,
         message: &mut Message<T>,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if message.depth > self.max_call_depth() {
             return Ok(Self::error_message_result(
@@ -1931,6 +1983,8 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             ));
         }
         let checkpoint = self.state.checkpoint();
+        let mut initial_gas =
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir);
         let transfers_balance = matches!(
             message.kind,
             MessageKind::Call | MessageKind::CallCode | MessageKind::StaticCall
@@ -1944,22 +1998,38 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
                 ));
             }
             self.log_eip7708_transfer(&message.caller, &message.destination, &message.value);
+            if self.feature(EvmFeatures::EIP8360) && !message.value.is_zero() {
+                initial_gas.tracker_mut().set_isolated_state(self.frame_tx.is_some());
+                if let Err(error) = self.meter_transient_transfer(
+                    (!value_transfer_prepaid).then_some(&mut initial_gas),
+                    &message.caller,
+                    &message.destination,
+                    &message.value,
+                ) {
+                    self.state.rollback(checkpoint, self.features);
+                    return match error {
+                        HostError::Halt(stop) => Ok(MessageResultExt {
+                            stop,
+                            gas: *initial_gas.tracker(),
+                            ..MessageResultExt::default()
+                        }),
+                        HostError::Execution(error) => Err(error),
+                    };
+                }
+            }
         }
         if self.contains_precompile(message) {
-            return self.execute_call_precompile(checkpoint, message);
+            return self.execute_call_precompile(checkpoint, message, *initial_gas.tracker());
         }
         // Empty accounts complete the call without executing the bytecode's padding STOP.
         if message.code.is_empty() {
             return Ok(MessageResultExt {
                 stop: InstrStop::Stop,
-                gas: GasTracker::new_with_execution_gas_and_reservoir(
-                    message.gas_limit,
-                    message.reservoir,
-                ),
+                gas: *initial_gas.tracker(),
                 ..MessageResultExt::default()
             });
         }
-        let stop = self.run_frame(message, checkpoint.clone())?;
+        let stop = self.run_frame(message, checkpoint.clone(), initial_gas)?;
         Ok(self.finish_call_message_run(checkpoint, stop))
     }
 
@@ -1968,9 +2038,8 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         checkpoint: StateCheckpoint,
         message: &Message<T>,
+        mut gas: GasTracker,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        let mut gas =
-            GasTracker::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir);
         gas.set_isolated_state(self.frame_tx.is_some());
         let execution = self.execute_precompile(message, &mut gas);
         let (stop, output) = match execution {
@@ -2047,9 +2116,10 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &Message<T>,
         checkpoint: StateCheckpoint,
+        gas: Gas,
     ) -> Result<InstrStop, ExecutionError> {
         let previous = self.frame_checkpoint.replace(checkpoint);
-        let stop = self.run_interpreter(message);
+        let stop = self.run_interpreter(message, gas);
         self.frame_checkpoint = previous;
         stop
     }
@@ -2058,10 +2128,12 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     fn run_interpreter<'frame>(
         &mut self,
         message: &'frame Message<T>,
+        gas: Gas,
     ) -> Result<InstrStop, ExecutionError> {
         let mut guard = self.enter_execution();
         let mut interp: Box<Interpreter<'frame, 'a, T>> = guard.evm.interpreter_pool.pop(message);
         let interp_ref = interp.as_mut();
+        interp_ref.set_gas(gas);
         if let Some((range, frame)) = message.input.borrowed_range() {
             let memory = guard.evm.caller_memory(frame);
             // SAFETY: The caller frame is suspended until this frame returns, and `current_frame`
@@ -2119,6 +2191,54 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         stop
     }
 
+    fn meter_transient_transfer(
+        &mut self,
+        mut gas: Option<&mut Gas>,
+        from: &Address,
+        to: &Address,
+        value: &Word,
+    ) -> Result<(), HostError> {
+        if !self.feature(EvmFeatures::EIP8360)
+            || value.is_zero()
+            || from == to
+            || (gas.is_none() && self.frame_tx.is_none())
+        {
+            return Ok(());
+        }
+        for (address, debit) in [(from, true), (to, false)] {
+            let account = self.state.account(address)?;
+            let transient = account.is_transient_created();
+            let original_zero = account.original().is_none_or(|info| info.balance.is_zero());
+            let current = account.balance();
+            let previous =
+                if debit { current.wrapping_add(*value) } else { current.wrapping_sub(*value) };
+            let track_funding =
+                !debit && !transient && account.nonce() == 0 && account.is_empty_code_hash();
+            if !original_zero || (!transient && !track_funding) {
+                continue;
+            }
+            drop(account);
+            let amount = self.version().gas_params.new_account_state_gas();
+            if previous.is_zero() && !current.is_zero() {
+                if transient && let Some(gas) = gas.as_deref_mut() {
+                    gas.spend_state(amount)?;
+                }
+                if let Some(rt) = &mut self.frame_tx {
+                    rt.account_state_gas(*address, amount, 0);
+                }
+            } else if transient && !previous.is_zero() && current.is_zero() {
+                let refill = self
+                    .frame_tx
+                    .as_mut()
+                    .map_or(amount, |rt| rt.account_state_gas(*address, 0, amount));
+                if let Some(gas) = gas.as_deref_mut() {
+                    gas.refill_reservoir(refill);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn inspect_initialize_interp(&mut self, interp: &mut Interpreter<'_, 'a, T>) {
         if let Some(inspector) = self.active_inspector() {
             // SAFETY: The inspector is stored in `self` and remains alive for the duration of the
@@ -2142,7 +2262,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         message: &mut Message<T>,
         result: MessageResult<T>,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        self.execute_message_inner(message, Some(result))
+        self.execute_message_inner(message, Some(result), false)
     }
 }
 
@@ -2249,7 +2369,10 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         skip_cold_load: bool,
     ) -> Result<SLoad, HostError> {
         let eip2929 = self.feature(EvmFeatures::EIP2929);
-        let storage = self.state.storage(address)?;
+        let (storage, transient) = self.state.storage_with_transient_status(address)?;
+        if transient {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
         let loaded = if eip2929 {
             storage.into_slot_with_skip_and_warm(*key, skip_cold_load)
         } else {
@@ -2279,7 +2402,10 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         // implicit storage read. When the cold access is unaffordable the read is skipped, so the
         // slot stays out of the EIP-7928 block access list (the warm-read cost has already been
         // paid by the instruction, so an affordable warm slot is still read on OOG).
-        let storage = self.state.storage(address)?;
+        let (storage, transient) = self.state.storage_with_transient_status(address)?;
+        if transient {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
         let loaded = if eip2929 {
             storage.into_slot_with_skip_and_warm(*key, skip_cold_load)
         } else {
@@ -2321,7 +2447,57 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        self.execute_message_inner(message, None)
+        self.execute_message_inner(message, None, false)
+    }
+
+    #[inline]
+    fn execute_prepaid_message(
+        &mut self,
+        message: &mut Message<T>,
+    ) -> Result<MessageResult<T>, ExecutionError> {
+        self.execute_message_inner(message, None, true)
+    }
+
+    fn value_transfer_state_gas(
+        &mut self,
+        kind: MessageKind,
+        from: Address,
+        to: Address,
+        value: Word,
+        depth: u16,
+    ) -> Result<TransferStateGas, HostError> {
+        let mut adjustment = TransferStateGas::default();
+        if !self.feature(EvmFeatures::EIP8360)
+            || value.is_zero()
+            || from == to
+            || depth > self.max_call_depth()
+        {
+            return Ok(adjustment);
+        }
+        let amount = self.version().gas_params.new_account_state_gas();
+        let source = self.state.account(&from)?;
+        if source.balance() < value {
+            return Ok(adjustment);
+        }
+        if source.is_transient_created()
+            && source.original().is_none_or(|info| info.balance.is_zero())
+            && source.balance() == value
+        {
+            adjustment.refill =
+                self.frame_tx.as_ref().map_or(amount, |rt| rt.account_refill(from, amount));
+        }
+        drop(source);
+        let target = self.state.account(&to)?;
+        if kind.is_create() && (target.nonce() != 0 || !target.is_empty_code_hash()) {
+            return Ok(TransferStateGas::default());
+        }
+        if (target.is_transient_created() || kind == MessageKind::TCreate)
+            && target.original().is_none_or(|info| info.balance.is_zero())
+            && target.balance().is_zero()
+        {
+            adjustment.charge = amount;
+        }
+        Ok(adjustment)
     }
 
     fn frame_transaction_active(&self) -> bool {
@@ -2439,8 +2615,9 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
             };
         let (previously_destroyed, balance, should_destroy) = {
             let account = self.state.account(contract)?;
-            let should_destroy =
-                !send_all && (!features.contains(EvmFeatures::EIP6780) || account.is_created());
+            let should_destroy = !send_all
+                && !account.is_transient_created()
+                && (!features.contains(EvmFeatures::EIP6780) || account.is_created());
             (account.is_destructed(), account.balance(), should_destroy)
         };
 
@@ -2459,7 +2636,39 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         if should_destroy {
             self.state.account(contract)?.mark_destructed();
         }
+        let mut balance_state_gas = 0;
+        if features.contains(EvmFeatures::EIP8360) && contract != target && !balance.is_zero() {
+            let amount = self.version().gas_params.new_account_state_gas();
+            for (address, debit) in [(contract, true), (target, false)] {
+                let account = self.state.account(address)?;
+                let transient = account.is_transient_created();
+                let original_zero = account.original().is_none_or(|info| info.balance.is_zero());
+                let current = account.balance();
+                let track_funding =
+                    !debit && !transient && account.nonce() == 0 && account.is_empty_code_hash();
+                drop(account);
+                if original_zero && transient && debit && current.is_zero() {
+                    let refill = self
+                        .frame_tx
+                        .as_mut()
+                        .map_or(amount, |rt| rt.account_state_gas(*address, 0, amount));
+                    balance_state_gas -= refill as i64;
+                } else if original_zero
+                    && !debit
+                    && current == balance
+                    && (transient || track_funding)
+                {
+                    if transient {
+                        balance_state_gas += amount as i64;
+                    }
+                    if let Some(rt) = &mut self.frame_tx {
+                        rt.account_state_gas(*address, amount, 0);
+                    }
+                }
+            }
+        }
         Ok(SelfDestructResult {
+            balance_state_gas,
             had_value: !balance.is_zero(),
             value: balance,
             target_is_empty: target_is_empty_for_new_account_gas,
@@ -2565,6 +2774,8 @@ impl SStore {
 /// Result of a `SELFDESTRUCT` host operation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SelfDestructResult {
+    /// Signed EIP-8360 balance state-gas adjustment; negative values refill state gas.
+    pub balance_state_gas: i64,
     /// Whether the destroyed account had non-zero value.
     pub had_value: bool,
     /// Balance transferred or cleared by the destruction.
@@ -2941,7 +3152,12 @@ mod tests {
             ..Default::default()
         };
 
-        let stop = evm.run_interpreter(&message).unwrap();
+        let stop = evm
+            .run_interpreter(
+                &message,
+                Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+            )
+            .unwrap();
 
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         stop
@@ -3856,7 +4072,10 @@ mod tests {
             code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
             ..MessageExt::default()
         };
-        let _ = evm.run_interpreter(&message);
+        let _ = evm.run_interpreter(
+            &message,
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+        );
     }
 
     #[test]
@@ -3882,7 +4101,10 @@ mod tests {
             ..MessageExt::default()
         };
 
-        let _ = evm.run_interpreter(&message);
+        let _ = evm.run_interpreter(
+            &message,
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+        );
     }
 
     #[test]
@@ -3955,7 +4177,10 @@ mod tests {
             code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
             ..MessageExt::default()
         };
-        let _ = evm.run_interpreter(&message);
+        let _ = evm.run_interpreter(
+            &message,
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+        );
         assert_eq!(evm.block().number, Word::from(123));
         assert_eq!(evm.block().timestamp, Word::from(124));
     }
@@ -4048,7 +4273,10 @@ mod tests {
             code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
             ..MessageExt::default()
         };
-        let _ = evm.run_interpreter(&message);
+        let _ = evm.run_interpreter(
+            &message,
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+        );
     }
 
     #[derive(Clone, Copy)]
@@ -4289,7 +4517,12 @@ mod tests {
             ..Default::default()
         };
         let run = |evm: &mut Evm<'_, BaseEvmTypes>| {
-            let stop = evm.run_interpreter(&message).unwrap();
+            let stop = evm
+                .run_interpreter(
+                    &message,
+                    Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+                )
+                .unwrap();
             (stop, calls.load(Ordering::Relaxed))
         };
         let set_spec = |evm: &mut Evm<'_, BaseEvmTypes>, spec_id: SpecId| {
@@ -6405,7 +6638,10 @@ mod tests {
             code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
             ..MessageExt::default()
         };
-        let _ = evm.run_interpreter(&message);
+        let _ = evm.run_interpreter(
+            &message,
+            Gas::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir),
+        );
     }
 
     #[test]
@@ -6536,3 +6772,6 @@ mod tests {
         assert_eq!(result.output[..], [0xaa; 32]);
     }
 }
+
+#[cfg(test)]
+mod tcreate_tests;

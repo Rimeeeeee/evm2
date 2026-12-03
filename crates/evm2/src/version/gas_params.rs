@@ -310,6 +310,12 @@ impl GasParams {
         self.get(GasId::Create).saturating_add(self.keccak256_word_cost(len))
     }
 
+    /// EIP-8360 base plus CREATE2's flat access/write and initcode hashing costs.
+    #[inline]
+    pub const fn tcreate_cost(&self, len: usize) -> u64 {
+        100u64.saturating_add(self.create2_cost(len))
+    }
+
     /// Returns `CALL` stipend reduction.
     #[inline]
     pub const fn call_stipend_reduction(&self, gas_limit: u64) -> u64 {

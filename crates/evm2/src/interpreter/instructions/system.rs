@@ -5,9 +5,9 @@ use crate::{
     EvmFeatures, EvmTypesHost, HostError,
     bytecode::Bytecode,
     interpreter::{
-        Gas, GasTracker, Host, InstrStop, InterpreterState, Message, MessageExt, MessageKind,
-        MessageResult, MessageResultExt, Result, StackMut, Word, create_preaccess_failure,
-        derive_create_destination, op,
+        CallStateGas, Gas, GasTracker, Host, InstrStop, InterpreterState, Message, MessageExt,
+        MessageKind, MessageResult, MessageResultExt, Result, StackMut, Word,
+        create_preaccess_failure, derive_create_destination, op,
     },
     utils::WordExt,
     version::{GasId, GasParams},
@@ -68,7 +68,7 @@ fn memory_range_bytes<T: EvmTypesHost>(
 /// Charges a call opcode's value transfer, account access (the EIP-7702 delegate's included) and
 /// new account, and takes the gas it forwards, at most all but one 64th of what is left.
 ///
-/// Returns the forwarded gas limit, the EIP-8037 new-account state gas charged, and the code and
+/// Returns the forwarded gas limit, the reversible state-gas adjustment, and the code and
 /// code address to run.
 #[allow(clippy::too_many_arguments)]
 fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
@@ -77,10 +77,13 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
     gas_params: &GasParams,
     features: EvmFeatures,
     to: Address,
-    transfers_value: bool,
+    value: Word,
     create_empty_account: bool,
+    caller: Address,
+    depth: u16,
     stack_gas_limit: u64,
-) -> core::result::Result<(u64, u64, Bytecode, Address), HostError> {
+) -> core::result::Result<(u64, CallStateGas, Bytecode, Address), HostError> {
+    let transfers_value = !value.is_zero();
     if transfers_value {
         gas.spend(gas_params.get(GasId::TransferValueCost))?;
     }
@@ -127,7 +130,14 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
         }
     }
     gas.spend(cost)?;
-    gas.spend_state(new_account_state_gas)?;
+    let adjustment =
+        if features.contains(EvmFeatures::EIP8360) && create_empty_account && transfers_value {
+            host.value_transfer_state_gas(MessageKind::Call, caller, to, value, depth)?
+        } else {
+            Default::default()
+        };
+    let charge = new_account_state_gas.checked_add(adjustment.charge).ok_or(InstrStop::OutOfGas)?;
+    let state_gas = CallStateGas::charge(gas, charge, adjustment.refill)?;
 
     let mut gas_limit = if features.contains(EvmFeatures::EIP150) {
         min(gas_params.call_stipend_reduction(gas.remaining()), stack_gas_limit)
@@ -140,27 +150,23 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
         gas_limit = gas_limit.saturating_add(gas_params.get(GasId::CallStipend));
     }
 
-    Ok((gas_limit, new_account_state_gas, code, code_address))
+    Ok((gas_limit, state_gas, code, code_address))
 }
 
 /// Merges a returned child into its caller's gas, as the call opcodes do after
 /// [`load_acc_and_calc_gas`].
 #[inline]
-const fn merge_call_gas<E>(
+fn merge_call_gas<E>(
     gas: &mut GasTracker,
     result: &MessageResultExt<E>,
-    new_account_state_gas: u64,
+    state_gas: CallStateGas,
 ) -> Result {
     if result.stop.is_fatal() {
         return Err(result.stop);
     }
     gas.merge_child_gas(result.gas, result.stop);
-    // EIP-8037: a value-bearing CALL that creates the target charges NEW_ACCOUNT state
-    // gas upfront on this frame. If the call does not succeed (depth/balance failure,
-    // child revert or halt) the target is not created, so refund the upfront charge to
-    // the reservoir (execution-specs `credit_state_gas_refund`), mirroring CREATE.
-    if new_account_state_gas != 0 && !result.is_success() {
-        gas.refill_reservoir(new_account_state_gas);
+    if !result.is_success() {
+        state_gas.revert(gas)?;
     }
     Ok(())
 }
@@ -173,7 +179,7 @@ fn prepare_call<T: EvmTypesHost>(
     kind: MessageKind,
     message: &mut Message<T>,
     return_memory_range: &mut Range<usize>,
-) -> Result<u64> {
+) -> Result<CallStateGas> {
     let has_value = match kind {
         MessageKind::Call | MessageKind::CallCode => true,
         MessageKind::DelegateCall | MessageKind::StaticCall => false,
@@ -201,18 +207,21 @@ fn prepare_call<T: EvmTypesHost>(
     // parameters stay valid across the account loads.
     let gas_params = unsafe { state.gas_params_detached() };
     let features = state.version().features;
-    let (gas_limit, new_account_state_gas, loaded_code, resolved_code_address) =
-        load_acc_and_calc_gas(
-            gas.tracker_mut(),
-            state.host(),
-            gas_params,
-            features,
-            to,
-            has_transfer,
-            kind == MessageKind::Call,
-            local_gas_limit,
-        )
-        .map_err(|error| state.fail(error))?;
+    let caller = state.message().destination;
+    let depth = state.message().depth.saturating_add(1);
+    let (gas_limit, call_state_gas, loaded_code, resolved_code_address) = load_acc_and_calc_gas(
+        gas.tracker_mut(),
+        state.host(),
+        gas_params,
+        features,
+        to,
+        value,
+        kind == MessageKind::Call,
+        caller,
+        depth,
+        local_gas_limit,
+    )
+    .map_err(|error| state.fail(error))?;
     let input = state.0.call_input(input_range.start, input_range.len());
 
     let current = state.message();
@@ -246,7 +255,7 @@ fn prepare_call<T: EvmTypesHost>(
     };
     *return_memory_range = prepared_return_memory_range;
 
-    Ok(new_account_state_gas)
+    Ok(call_state_gas)
 }
 
 #[instruction(no_stack_preamble, hooked)]
@@ -319,13 +328,20 @@ pub fn call_with<T: EvmTypesHost>(
 ) -> Result {
     let mut message = Message::<T>::default();
     let mut return_memory_range = 0..0;
-    let new_account_state_gas =
+    let call_state_gas =
         prepare_call(stack.reborrow(), gas, state, kind, &mut message, &mut return_memory_range)?;
+    let prepaid = state.feature(EvmFeatures::EIP8360)
+        && kind == MessageKind::Call
+        && !message.value.is_zero();
     before(gas, state, &mut message)?;
 
-    let mut result =
-        state.host().execute_message(&mut message).map_err(|error| state.fail(error))?;
-    merge_call_gas(gas.tracker_mut(), &result, new_account_state_gas)?;
+    let mut result = if prepaid {
+        state.host().execute_prepaid_message(&mut message)
+    } else {
+        state.host().execute_message(&mut message)
+    }
+    .map_err(|error| state.fail(error))?;
+    merge_call_gas(gas.tracker_mut(), &result, call_state_gas)?;
     after(gas, state, &message, &result)?;
     let copy_len = min(return_memory_range.len(), result.output.len());
     unsafe {
@@ -361,23 +377,32 @@ pub(crate) fn execute_call<T: EvmTypesHost, H: Host<T> + ?Sized>(
     if message.caller_is_static && kind == MessageKind::Call && transfers_value {
         return Err(InstrStop::CallNotAllowedInsideStatic.into());
     }
-    let (gas_limit, new_account_state_gas, code, code_address) = load_acc_and_calc_gas(
+    let (gas_limit, call_state_gas, code, code_address) = load_acc_and_calc_gas(
         gas,
         host,
         &version.gas_params,
         version.features,
         message.call_target,
-        transfers_value,
+        if transfers_value { message.value } else { Word::ZERO },
         kind == MessageKind::Call,
+        message.caller,
+        message.depth,
         message.gas_limit,
     )?;
+    let prepaid = version.features.contains(EvmFeatures::EIP8360)
+        && kind == MessageKind::Call
+        && transfers_value;
     message.gas_limit = gas_limit;
     message.reservoir = gas.reservoir();
     message.code = code;
     message.code_address = code_address;
 
-    let result = host.execute_message(message)?;
-    merge_call_gas(gas, &result, new_account_state_gas)?;
+    let result = if prepaid {
+        host.execute_prepaid_message(message)?
+    } else {
+        host.execute_message(message)?
+    };
+    merge_call_gas(gas, &result, call_state_gas)?;
     Ok(result)
 }
 
@@ -408,7 +433,7 @@ fn create_inner<T: EvmTypesHost>(
 /// Both hooks may charge or credit `gas` or fail the instruction, as in [`call_with`].
 #[inline]
 pub fn create_with<T: EvmTypesHost>(
-    mut stack: StackMut<'_>,
+    stack: StackMut<'_>,
     gas: &mut Gas,
     state: &mut InterpreterState<'_, '_, T>,
     is_create2: bool,
@@ -420,8 +445,48 @@ pub fn create_with<T: EvmTypesHost>(
         &MessageResult<T>,
     ) -> Result,
 ) -> Result {
-    require_non_staticcall(state)?;
+    create_kind_with(
+        stack,
+        gas,
+        state,
+        if is_create2 { MessageKind::Create2 } else { MessageKind::Create },
+        before,
+        after,
+    )
+}
 
+#[instruction(no_stack_preamble, hooked)]
+pub fn tcreate(cx: _) -> Result {
+    if !cx.state.feature(EvmFeatures::EIP8360) {
+        return Err(InstrStop::OpcodeNotFound);
+    }
+    create_kind_with(
+        stack,
+        cx.gas,
+        cx.state,
+        MessageKind::TCreate,
+        |_, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
+    )
+}
+
+#[inline]
+fn create_kind_with<T: EvmTypesHost>(
+    mut stack: StackMut<'_>,
+    gas: &mut Gas,
+    state: &mut InterpreterState<'_, '_, T>,
+    kind: MessageKind,
+    before: impl FnOnce(&mut Gas, &mut InterpreterState<'_, '_, T>, &mut Message<T>) -> Result,
+    after: impl FnOnce(
+        &mut Gas,
+        &mut InterpreterState<'_, '_, T>,
+        &Message<T>,
+        &MessageResult<T>,
+    ) -> Result,
+) -> Result {
+    require_non_staticcall(state)?;
+    let transient = kind == MessageKind::TCreate;
+    let is_create2 = kind != MessageKind::Create;
     let [value, offset, len] = stack.popn::<3>()?;
     let salt = if is_create2 { Some(stack.pop()?) } else { None };
 
@@ -434,14 +499,15 @@ pub fn create_with<T: EvmTypesHost>(
     }
     let code_range = resize_memory_range(gas, state, offset, Word::from(len))?;
     let input = memory_range_bytes(state, code_range)?;
-    let create_cost = if is_create2 {
+    let create_cost = if transient {
+        state.gas_params().tcreate_cost(len)
+    } else if is_create2 {
         state.gas_params().create2_cost(len)
     } else {
         state.gas_params().get(GasId::Create)
     };
     gas.spend(create_cost)?;
 
-    let kind = if is_create2 { MessageKind::Create2 } else { MessageKind::Create };
     let current = state.message();
     let caller = current.destination;
     let depth = current.depth.saturating_add(1);
@@ -468,9 +534,9 @@ pub fn create_with<T: EvmTypesHost>(
     // before the child gas/reservoir split, conditional on the destination not already existing.
     // The single destination read decides the charge (and warms the address); a create at a
     // pre-existing leaf pays nothing, so its child is not shortchanged by an unneeded spill. The
-    // charge is refunded via `refill_reservoir` if the create fails to deploy (see the
+    // adjustment restores its original gas pools if the create fails to deploy (see the
     // create-failure path after `execute_message`).
-    let mut charged_create_state_gas = false;
+    let mut new_account_state_gas = 0;
     if state.feature(EvmFeatures::EIP8037) {
         // `caller_info` is always `Some` when EIP-8037 is enabled.
         if let Some(caller_info) = caller_info.as_ref()
@@ -490,16 +556,25 @@ pub fn create_with<T: EvmTypesHost>(
 
         // The destination is loaded here and made warm. Balance, nonce, and depth pre-access
         // failures return above before the destination is accessed.
-        if state
+        let target = state
             .host()
             .load_account(&destination, false, false)
-            .map_err(|error| state.fail(error))?
-            .is_empty_for_new_account_gas
-        {
-            gas.spend_state(state.gas_params().create_state_gas())?;
-            charged_create_state_gas = true;
+            .map_err(|error| state.fail(error))?;
+        if !transient && target.is_empty_for_new_account_gas {
+            new_account_state_gas = state.gas_params().create_state_gas();
         }
     }
+    let value_transfer_prepaid = state.feature(EvmFeatures::EIP8360) && !value.is_zero();
+    let adjustment = if value_transfer_prepaid {
+        state
+            .host()
+            .value_transfer_state_gas(kind, caller, destination, value, depth)
+            .map_err(|error| state.fail(error))?
+    } else {
+        Default::default()
+    };
+    let charge = new_account_state_gas.checked_add(adjustment.charge).ok_or(InstrStop::OutOfGas)?;
+    let state_gas = CallStateGas::charge(gas.tracker_mut(), charge, adjustment.refill)?;
     let gas_limit = if state.feature(EvmFeatures::EIP150) {
         state.gas_params().call_stipend_reduction(gas.remaining())
     } else {
@@ -526,21 +601,19 @@ pub fn create_with<T: EvmTypesHost>(
         _non_exhaustive: (),
     };
     before(gas, state, &mut message)?;
-    let mut result =
-        state.host().execute_message(&mut message).map_err(|error| state.fail(error))?;
+    let mut result = if value_transfer_prepaid {
+        state.host().execute_prepaid_message(&mut message)
+    } else {
+        state.host().execute_message(&mut message)
+    }
+    .map_err(|error| state.fail(error))?;
     if result.stop.is_fatal() {
         return Err(result.stop);
     }
     gas.merge_child_gas(result.gas, result.stop);
 
-    // EIP-8037: when the opcode charged the conditional `create_state_gas`
-    // and the create then fails to deploy (revert, halt, or an early-fail leaving
-    // `created_address == None` — depth, out-of-funds, nonce overflow), no new account leaf is
-    // created, so refund the charge to the reservoir via `refill_reservoir` (matching 0→x→0 storage
-    // restoration). A successful deployment keeps the charge; an alive target was never charged.
-    let create_failed = result.created_address.is_none() || !result.is_success();
-    if charged_create_state_gas && create_failed {
-        gas.refill_reservoir(state.gas_params().create_state_gas());
+    if result.created_address.is_none() || !result.is_success() {
+        state_gas.revert(gas.tracker_mut())?;
     }
     after(gas, state, &message, &result)?;
     // EIP-211 exposes CREATE failure data only for REVERT; other failures clear returndata.
@@ -585,6 +658,11 @@ pub fn selfdestruct(cx: _, [target]: [Word]) -> Result {
         res.target_is_empty,
     );
     cx.gas.spend(cx.state.gas_params().selfdestruct_cost(should_charge_topup, res.is_cold))?;
+    if res.balance_state_gas < 0 {
+        cx.gas.refill_reservoir(res.balance_state_gas.unsigned_abs());
+    } else {
+        cx.gas.spend_state(res.balance_state_gas as u64)?;
+    }
     // EIP-8037: sending balance to a new account via SELFDESTRUCT charges the
     // new-account state gas from the reservoir.
     if should_charge_topup && cx.state.feature(EvmFeatures::EIP8037) {

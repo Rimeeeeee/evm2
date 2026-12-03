@@ -489,13 +489,15 @@ impl CallTraceNode {
                 input: self.trace.data.clone(),
                 call_type: self.kind().into(),
             }),
-            CallKind::Create | CallKind::Create2 => Action::Create(CreateAction {
-                from: self.trace.caller,
-                value: self.trace.value,
-                gas: self.trace.gas_limit,
-                init: self.trace.data.clone(),
-                creation_method: self.kind().into(),
-            }),
+            CallKind::Create | CallKind::Create2 | CallKind::TCreate => {
+                Action::Create(CreateAction {
+                    from: self.trace.caller,
+                    value: self.trace.value,
+                    gas: self.trace.gas_limit,
+                    init: self.trace.data.clone(),
+                    creation_method: self.kind().into(),
+                })
+            }
         }
     }
 
@@ -583,6 +585,8 @@ pub enum CallKind {
     Create,
     /// Represents a contract creation operation using the CREATE2 opcode.
     Create2,
+    /// Transient contract creation (EIP-8360).
+    TCreate,
 }
 
 impl CallKind {
@@ -596,13 +600,14 @@ impl CallKind {
             Self::AuthCall => "AUTHCALL",
             Self::Create => "CREATE",
             Self::Create2 => "CREATE2",
+            Self::TCreate => "TCREATE",
         }
     }
 
     /// Returns true if the call is a create
     #[inline]
     pub const fn is_any_create(&self) -> bool {
-        matches!(self, Self::Create | Self::Create2)
+        matches!(self, Self::Create | Self::Create2 | Self::TCreate)
     }
 
     /// Returns true if the call is a delegate of some sorts
@@ -629,6 +634,7 @@ impl From<CallKind> for CreationMethod {
         match kind {
             CallKind::Create => Self::Create,
             CallKind::Create2 => Self::Create2,
+            CallKind::TCreate => Self::TCreate,
             _ => Self::None,
         }
     }
@@ -649,6 +655,7 @@ impl From<MessageKind> for CallKind {
             MessageKind::CallCode => Self::CallCode,
             MessageKind::Create => Self::Create,
             MessageKind::Create2 => Self::Create2,
+            MessageKind::TCreate => Self::TCreate,
             _ => Self::Call,
         }
     }
@@ -662,7 +669,7 @@ impl From<CallKind> for ActionType {
             | CallKind::DelegateCall
             | CallKind::CallCode
             | CallKind::AuthCall => Self::Call,
-            CallKind::Create | CallKind::Create2 => Self::Create,
+            CallKind::Create | CallKind::Create2 | CallKind::TCreate => Self::Create,
         }
     }
 }
@@ -674,7 +681,7 @@ impl From<CallKind> for CallType {
             CallKind::StaticCall => Self::StaticCall,
             CallKind::CallCode => Self::CallCode,
             CallKind::DelegateCall => Self::DelegateCall,
-            CallKind::Create | CallKind::Create2 => Self::None,
+            CallKind::Create | CallKind::Create2 | CallKind::TCreate => Self::None,
             CallKind::AuthCall => Self::AuthCall,
         }
     }
@@ -912,7 +919,13 @@ impl CallTraceStepExtra {
 pub(super) const fn is_call_like(op: OpCode) -> bool {
     matches!(
         op.get(),
-        op::CALL | op::DELEGATECALL | op::STATICCALL | op::CREATE | op::CALLCODE | op::CREATE2
+        op::CALL
+            | op::DELEGATECALL
+            | op::STATICCALL
+            | op::CREATE
+            | op::CALLCODE
+            | op::CREATE2
+            | op::TCREATE
     )
 }
 

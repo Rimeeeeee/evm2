@@ -283,6 +283,7 @@ pub(crate) const fn call_kind_js_string(kind: CallKind) -> JsString {
         CallKind::AuthCall => js_string!("AUTHCALL"),
         CallKind::Create => js_string!("CREATE"),
         CallKind::Create2 => js_string!("CREATE2"),
+        CallKind::TCreate => js_string!("TCREATE"),
     }
 }
 
