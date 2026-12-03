@@ -19,8 +19,8 @@ use evm2::{
     bytecode::Bytecode,
     constants::BLOCK_HASH_HISTORY,
     interpreter::{
-        Host, MessageExt, MessageKind, Word, create_preaccess_failure, derive_create_destination,
-        i256,
+        CallStateGas, Host, MessageExt, MessageKind, Word, create_preaccess_failure,
+        derive_create_destination, i256,
     },
     utils::read_word_padded,
     version::{EvmFeatures, GasId},
@@ -693,7 +693,7 @@ pub unsafe fn __revmc_builtin_create<T: EvmTypesHost>(
 
     // EIP-8037: charge the CREATE account-creation state gas before the child
     // gas split, conditional on the destination not already existing.
-    let mut charged_create_state_gas = false;
+    let mut new_account_state_gas = 0;
     if ecx.enables(EvmFeatures::EIP8037) {
         // `caller_info` is always `Some` when EIP-8037 is enabled.
         if let Some(caller_info) = caller_info.as_ref()
@@ -715,27 +715,25 @@ pub unsafe fn __revmc_builtin_create<T: EvmTypesHost>(
 
         // The destination is loaded here and made warm. Balance, nonce, and depth pre-access
         // failures return above before the destination is accessed.
-        if transient {
-            ecx.gas.spend(version.gas_params.get(GasId::WarmStorageReadCost))?;
-            let cold = version.gas_params.cold_account_additional_cost();
-            let skip_cold_load = ecx.gas.remaining() < cold;
-            let target = ecx
-                .host()
-                .load_account(&destination, false, skip_cold_load)
-                .map_err(|error| ecx.interpreter_mut().fail(error))?;
-            if target.is_cold {
-                ecx.gas.spend(cold)?;
-            }
-        } else if ecx
+        let target = ecx
             .host()
             .load_account(&destination, false, false)
-            .map_err(|error| ecx.interpreter_mut().fail(error))?
-            .is_empty_for_new_account_gas
-        {
-            ecx.gas.spend_state(version.gas_params.create_state_gas())?;
-            charged_create_state_gas = true;
+            .map_err(|error| ecx.interpreter_mut().fail(error))?;
+        if !transient && target.is_empty_for_new_account_gas {
+            new_account_state_gas = version.gas_params.create_state_gas();
         }
     }
+
+    let value_transfer_prepaid = ecx.enables(EvmFeatures::EIP8360) && !value.is_zero();
+    let adjustment = if value_transfer_prepaid {
+        ecx.host()
+            .value_transfer_state_gas(kind, caller, destination, value, depth)
+            .map_err(|error| ecx.interpreter_mut().fail(error))?
+    } else {
+        Default::default()
+    };
+    let charge = new_account_state_gas.checked_add(adjustment.charge).ok_or(InstrStop::OutOfGas)?;
+    let state_gas = CallStateGas::charge(ecx.gas.tracker_mut(), charge, adjustment.refill)?;
 
     let mut gas_limit = ecx.gas.remaining();
     if ecx.enables(EvmFeatures::EIP150) {
@@ -760,10 +758,12 @@ pub unsafe fn __revmc_builtin_create<T: EvmTypesHost>(
         ext: T::MessageExt::default(),
         _non_exhaustive: (),
     };
-    let mut result = ecx
-        .host()
-        .execute_message(&mut message)
-        .map_err(|error| ecx.interpreter_mut().fail(error))?;
+    let mut result = if value_transfer_prepaid {
+        ecx.host().execute_prepaid_message(&mut message)
+    } else {
+        ecx.host().execute_message(&mut message)
+    }
+    .map_err(|error| ecx.interpreter_mut().fail(error))?;
     if result.stop.is_fatal() {
         return Err(result.stop.into());
     }
@@ -771,8 +771,8 @@ pub unsafe fn __revmc_builtin_create<T: EvmTypesHost>(
     // EIP-8037: refund the conditional create state gas when the create fails
     // to deploy (no new account leaf is created).
     let create_failed = result.created_address.is_none() || !result.is_success();
-    if charged_create_state_gas && create_failed {
-        ecx.gas.refill_reservoir(version.gas_params.create_state_gas());
+    if create_failed {
+        state_gas.revert(ecx.gas.tracker_mut())?;
     }
 
     let address = EvmWord::from(result.created_address_for_parent());
@@ -836,14 +836,8 @@ pub unsafe fn __revmc_builtin_call<T: EvmTypesHost>(
         usize::MAX
     };
 
-    let (gas_limit, new_account_state_gas, loaded_code, resolved_code_address) =
-        load_acc_and_calc_gas(
-            ecx,
-            to,
-            transfers_value,
-            call_kind == CallKind::Call,
-            local_gas_limit,
-        )?;
+    let (gas_limit, call_state_gas, loaded_code, resolved_code_address) =
+        load_acc_and_calc_gas(ecx, to, value, call_kind == CallKind::Call, local_gas_limit)?;
     let input = ecx.interpreter().call_input(in_offset, in_len);
 
     let current = ecx.message();
@@ -875,16 +869,20 @@ pub unsafe fn __revmc_builtin_call<T: EvmTypesHost>(
         _non_exhaustive: (),
     };
 
-    let mut result = ecx
-        .host()
-        .execute_message(&mut message)
-        .map_err(|error| ecx.interpreter_mut().fail(error))?;
+    let prepaid =
+        ecx.enables(EvmFeatures::EIP8360) && call_kind == CallKind::Call && transfers_value;
+    let mut result = if prepaid {
+        ecx.host().execute_prepaid_message(&mut message)
+    } else {
+        ecx.host().execute_message(&mut message)
+    }
+    .map_err(|error| ecx.interpreter_mut().fail(error))?;
     if result.stop.is_fatal() {
         return Err(result.stop.into());
     }
     ecx.gas.merge_child_gas(result.gas, result.stop);
-    if new_account_state_gas != 0 && !result.is_success() {
-        ecx.gas.refill_reservoir(new_account_state_gas);
+    if !result.is_success() {
+        call_state_gas.revert(ecx.gas.tracker_mut())?;
     }
 
     let copy_len = min(out_len, result.output.len());
@@ -910,11 +908,12 @@ const fn should_charge_new_account_gas(
 fn load_acc_and_calc_gas<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
     to: Address,
-    transfers_value: bool,
+    value: Word,
     create_empty_account: bool,
     stack_gas_limit: u64,
-) -> Result<(u64, u64, Bytecode, Address), BuiltinError> {
+) -> Result<(u64, CallStateGas, Bytecode, Address), BuiltinError> {
     let version = *ecx.version();
+    let transfers_value = !value.is_zero();
     if transfers_value {
         ecx.gas.spend(version.gas_params.get(GasId::TransferValueCost))?;
     }
@@ -963,7 +962,18 @@ fn load_acc_and_calc_gas<T: EvmTypesHost>(
         }
     }
     ecx.gas.spend(cost)?;
-    ecx.gas.spend_state(new_account_state_gas)?;
+    let adjustment =
+        if features.contains(EvmFeatures::EIP8360) && create_empty_account && transfers_value {
+            let caller = ecx.message().destination;
+            let depth = ecx.message().depth.saturating_add(1);
+            ecx.host()
+                .value_transfer_state_gas(MessageKind::Call, caller, to, value, depth)
+                .map_err(|error| ecx.interpreter_mut().fail(error))?
+        } else {
+            Default::default()
+        };
+    let charge = new_account_state_gas.checked_add(adjustment.charge).ok_or(InstrStop::OutOfGas)?;
+    let state_gas = CallStateGas::charge(ecx.gas.tracker_mut(), charge, adjustment.refill)?;
 
     let mut gas_limit = if ecx.enables(EvmFeatures::EIP150) {
         min(version.gas_params.call_stipend_reduction(ecx.gas.remaining()), stack_gas_limit)
@@ -976,7 +986,7 @@ fn load_acc_and_calc_gas<T: EvmTypesHost>(
         gas_limit = gas_limit.saturating_add(version.gas_params.get(GasId::CallStipend));
     }
 
-    Ok((gas_limit, new_account_state_gas, code, code_address))
+    Ok((gas_limit, state_gas, code, code_address))
 }
 
 #[inline]
@@ -1720,5 +1730,132 @@ mod tests {
                 assert_eq!(reads.load(Ordering::Relaxed), 1);
             }
         }
+    }
+    fn transient_evm() -> Evm<'static, BaseEvmTypes> {
+        let mut version = evm2::Version::new(SpecId::BOGOTA);
+        version.features.insert(EvmFeatures::EIP8360);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            &Address::repeat_byte(0x11),
+            AccountInfo::default().with_nonce(7).with_balance(Word::from(1_000_000)),
+        );
+        Evm::new_with_execution_config(
+            evm2::ExecutionConfig::for_spec_and_version(SpecId::BOGOTA, version),
+            SpecId::BOGOTA,
+            BlockEnvExt::default(),
+            ethereum_tx_registry(SpecId::BOGOTA),
+            db,
+            Precompiles::base(SpecId::BOGOTA),
+        )
+    }
+
+    fn create_transient(host: &mut Evm<'static, BaseEvmTypes>, value: u64) -> Address {
+        let caller = Address::repeat_byte(0x11);
+        let init = Bytes::from_static(&[op::STOP]);
+        let target =
+            derive_create_destination(MessageKind::TCreate, &caller, &B256::ZERO, &init, 7);
+        let mut message = MessageExt {
+            kind: MessageKind::TCreate,
+            caller,
+            destination: target,
+            call_target: target,
+            code_address: target,
+            depth: 1,
+            code: Bytecode::new_legacy(init),
+            value: Word::from(value),
+            gas_limit: 1_000_000,
+            reservoir: 1_000_000,
+            ..Default::default()
+        };
+        assert!(Host::execute_message(host, &mut message).unwrap().is_success());
+        target
+    }
+
+    #[test]
+    fn call_builtin_charges_transient_balance_to_caller() {
+        let mut host = transient_evm();
+        let target = create_transient(&mut host, 0);
+        let message = MessageExt {
+            destination: Address::repeat_byte(0x11),
+            gas_limit: 1_000_000,
+            code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
+            ..Default::default()
+        };
+        let mut interpreter = evm2::interpreter::Interpreter::<BaseEvmTypes>::new(&message);
+        let mut frame = prepare_frame(&mut interpreter, &mut host);
+        write_call_stack(frame.stack, target, 0, Some(Word::ONE));
+        let sp = frame.stack.as_mut_ptr();
+        // SAFETY: write_call_stack initialized the seven CALL operands in this frame's stack.
+        unsafe { __revmc_builtin_call(&mut frame.ecx, sp, CallKind::Call) }.unwrap();
+        // SAFETY: CALL writes its result to the first operand slot.
+        assert_eq!(unsafe { frame.stack.get_unchecked(0) }.to_u256(), Word::ONE);
+        assert_eq!(frame.ecx.gas.state_gas_spent(), 183_600);
+        assert_eq!(frame.ecx.gas.state_gas_spilled(), 183_600);
+    }
+
+    #[test]
+    fn call_builtin_keeps_transient_refill_out_of_callee_reservoir() {
+        let mut host = transient_evm();
+        let source = create_transient(&mut host, 7);
+        let target = Address::repeat_byte(0x33);
+        {
+            let mut account = host.state_mut().account(&target).unwrap();
+            account.set_nonce(1);
+            account.set_balance(Word::ONE);
+            account.set_code_slow(Bytecode::new_legacy(Bytes::from_static(&[
+                op::PUSH1,
+                1,
+                op::PUSH0,
+                op::SSTORE,
+                op::STOP,
+            ])));
+        }
+        let message = MessageExt {
+            destination: source,
+            gas_limit: 1_000_000,
+            code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
+            ..Default::default()
+        };
+        let mut interpreter = evm2::interpreter::Interpreter::<BaseEvmTypes>::new(&message);
+        let mut frame = prepare_frame(&mut interpreter, &mut host);
+        // Model the initialization frame's outstanding charge, drawn from its execution gas.
+        frame.ecx.gas.spend_state(183_600).unwrap();
+        write_call_stack(frame.stack, target, 30_000, Some(Word::from(7)));
+        let sp = frame.stack.as_mut_ptr();
+        // SAFETY: write_call_stack initialized the seven CALL operands in this frame's stack.
+        unsafe { __revmc_builtin_call(&mut frame.ecx, sp, CallKind::Call) }.unwrap();
+        // SAFETY: CALL writes its result to the first operand slot.
+        assert_eq!(unsafe { frame.stack.get_unchecked(0) }.to_u256(), Word::ZERO);
+        assert_eq!(frame.ecx.gas.state_gas_spent(), 183_600);
+        assert_eq!(frame.ecx.gas.state_gas_spilled(), 183_600);
+    }
+
+    #[test]
+    fn tcreate_builtin_uses_flat_warm_and_cold_pricing() {
+        let caller = Address::repeat_byte(0x11);
+        let target = derive_create_destination(MessageKind::TCreate, &caller, &B256::ZERO, &[], 7);
+        let mut spent = Vec::new();
+        for warm in [false, true] {
+            let mut host = transient_evm();
+            if warm {
+                Host::load_account(&mut host, &target, false, false).unwrap();
+            }
+            let message = MessageExt {
+                destination: caller,
+                gas_limit: 100_000,
+                code: Bytecode::new_legacy(Bytes::from_static(&[op::STOP])),
+                ..Default::default()
+            };
+            let mut interpreter = evm2::interpreter::Interpreter::<BaseEvmTypes>::new(&message);
+            let mut frame = prepare_frame(&mut interpreter, &mut host);
+            for index in 0..4 {
+                frame.stack.set(index, EvmWord::ZERO);
+            }
+            let sp = frame.stack.as_mut_ptr();
+            // SAFETY: The four initialized zero operands specify empty initcode and no value.
+            unsafe { __revmc_builtin_create(&mut frame.ecx, sp, CreateKind::TCreate) }.unwrap();
+            spent.push(frame.ecx.gas.spent());
+        }
+        assert_eq!(spent, [12_100, 12_100]);
     }
 }

@@ -4,13 +4,14 @@ use super::*;
 use crate::{
     BaseEvmTypes, ExecutionConfig, Precompiles, SpecId, Version,
     env::BlockEnvExt,
-    ethereum::ethereum_tx_registry,
+    ethereum::{TxEnvelope, ethereum_tx_registry},
     evm::{Bal, InMemoryDB},
     interpreter::{MessageExt, derive_create_destination, op},
     registry::TxRegistry,
     test_utils::{legacy_bytecode, push, push_address, push_all, return_top_word},
 };
-use alloy_primitives::KECCAK256_EMPTY;
+use alloy_consensus::{TxLegacy, transaction::Recovered};
+use alloy_primitives::{KECCAK256_EMPTY, TxKind};
 
 type TestEvm = Evm<'static, BaseEvmTypes>;
 
@@ -406,12 +407,7 @@ fn tcreate_selfdestruct_to_self_keeps_balance_and_state_charge() {
 #[test]
 fn tcreate_cold_creation_keeps_the_account_write_execution_charge() {
     let params = Version::base(SpecId::BOGOTA).gas_params;
-    assert_eq!(
-        params.tcreate_cost(32)
-            + params.get(GasId::WarmStorageReadCost)
-            + params.cold_account_additional_cost(),
-        params.create2_cost(32) + 100
-    );
+    assert_eq!(params.tcreate_cost(32), params.create2_cost(32) + 100);
     assert_eq!(core::mem::size_of::<state::AccountFlags>(), 1);
 }
 
@@ -439,6 +435,273 @@ fn tcreate_unaffordable_cold_access_never_loads_the_target() {
             assert!(pending.account_changes().all(|a| a.address != target));
         } else {
             assert!(host.state.is_account_warm(&target));
+        }
+    }
+}
+
+fn value_call(target: Address, value: u64, forwarded: u64) -> Vec<u8> {
+    let mut code = Vec::new();
+    push_all(&mut code, [Word::ZERO; 4]);
+    push(&mut code, Word::from(value));
+    push_address(&mut code, &target);
+    push(&mut code, Word::from(forwarded));
+    code.push(op::CALL);
+    code
+}
+
+#[test]
+fn tcreate_call_charges_parent_before_forwarding_gas() {
+    let mut host = host();
+    let target = deploy(&mut host, &[op::STOP], 0, 0).created_address.unwrap();
+    let factory = Address::repeat_byte(0x11);
+    let mut code = value_call(target, 1, 0);
+    return_top_word(&mut code);
+    let mut message = MessageExt {
+        destination: factory,
+        code_address: factory,
+        code: legacy_bytecode(code),
+        gas_limit: 1_000_000,
+        reservoir: 0,
+        ..Default::default()
+    };
+    let result = Host::execute_message(&mut host, &mut message).unwrap();
+    assert!(result.is_success());
+    let call_success = Word::from_be_slice(&result.output);
+    assert_eq!(
+        call_success,
+        Word::ONE,
+        "the caller can pay 183600 state gas; only the 2300 stipend reaches the child"
+    );
+}
+
+#[test]
+fn tcreate_call_refill_cannot_fund_callee_storage() {
+    let mut host = host();
+    let recipient = Address::repeat_byte(0x33);
+    {
+        let mut account = host.state.account(&recipient).unwrap();
+        account.set_balance(Word::ONE);
+        account.set_nonce(1);
+        account.set_code_slow(legacy_bytecode(vec![op::PUSH1, 1, op::PUSH0, op::SSTORE, op::STOP]));
+    }
+    let mut init = value_call(recipient, 7, 30_000);
+    return_top_word(&mut init);
+    let caller = Address::repeat_byte(0x11);
+    let salt = B256::ZERO;
+    let destination = derive_create_destination(MessageKind::TCreate, &caller, &salt, &init, 0);
+    let mut message = MessageExt {
+        kind: MessageKind::TCreate,
+        caller,
+        destination,
+        call_target: destination,
+        code_address: destination,
+        depth: 1,
+        gas_limit: 1_000_000,
+        reservoir: 0,
+        value: Word::from(7),
+        code: legacy_bytecode(init),
+        salt,
+        ..Default::default()
+    };
+    let result = Host::execute_message(&mut host, &mut message).unwrap();
+    assert!(result.is_success());
+    let call_success = Word::from_be_slice(&result.output);
+    assert_eq!(
+        call_success,
+        Word::ZERO,
+        "the callee has only 32300 execution gas and no reservoir; the 183600 refill belongs to its caller"
+    );
+}
+
+#[test]
+fn tcreate_warm_creation_keeps_flat_create2_access_price() {
+    let params = Version::base(SpecId::BOGOTA).gas_params;
+    let actual = params.tcreate_cost(32);
+    let inherited = 100 + params.create2_cost(32);
+    assert_eq!(actual, inherited, "EIP-8038 CREATE_ACCESS is flat regardless of target warmth");
+}
+
+#[test]
+fn tcreate_failed_call_restores_parent_state_gas_pools() {
+    for reservoir in [0, 100_000, 183_600, 200_000] {
+        for runtime in [vec![op::PUSH0, op::PUSH0, op::REVERT], vec![op::INVALID]] {
+            let mut host = host();
+            let target = deploy(&mut host, &runtime_init(&runtime), 0, 0).created_address.unwrap();
+            let factory = Address::repeat_byte(0x11);
+            let mut code = value_call(target, 7, 30_000);
+            return_top_word(&mut code);
+            let mut message = MessageExt {
+                destination: factory,
+                code_address: factory,
+                code: legacy_bytecode(code),
+                gas_limit: 1_000_000,
+                reservoir,
+                ..Default::default()
+            };
+            let result = Host::execute_message(&mut host, &mut message).unwrap();
+            assert!(result.is_success());
+            assert_eq!(Word::from_be_slice(&result.output), Word::ZERO);
+            assert_eq!(result.gas.state_gas_spent(), 0);
+            assert_eq!(result.gas.state_gas_spilled(), 0);
+            assert_eq!(result.gas.reservoir(), reservoir);
+            assert_eq!(host.state.account(&target).unwrap().balance(), Word::ZERO);
+        }
+    }
+}
+
+#[test]
+fn tcreate_native_call_charges_the_supplied_calling_budget() {
+    let mut host = host();
+    let target = deploy(&mut host, &[op::STOP], 0, 0).created_address.unwrap();
+    let mut gas = GasTracker::new(1_000_000);
+    let mut message = MessageExt {
+        caller: Address::repeat_byte(0x11),
+        destination: target,
+        call_target: target,
+        code_address: target,
+        depth: 1,
+        gas_limit: 0,
+        value: Word::ONE,
+        ..Default::default()
+    };
+    let result = Host::execute_call(&mut host, &mut gas, &mut message).unwrap();
+    assert!(result.is_success());
+    assert_eq!(gas.state_gas_spent(), 183_600);
+    assert_eq!(gas.state_gas_spilled(), 183_600);
+    assert_eq!(host.state.account(&target).unwrap().balance(), Word::ONE);
+}
+
+#[test]
+fn tcreate_opcode_price_is_identical_for_warm_and_cold_destinations() {
+    let init = [op::STOP; 32];
+    let caller = Address::repeat_byte(0x11);
+    let target = derive_create_destination(MessageKind::TCreate, &caller, &B256::ZERO, &init, 0);
+    let mut spent = Vec::new();
+    for warm in [false, true] {
+        let mut host = host();
+        if warm {
+            Host::load_account(&mut host, &target, false, false).unwrap();
+        }
+        let mut message = MessageExt {
+            destination: caller,
+            code_address: caller,
+            code: legacy_bytecode(create_opcode(&init, 0, &[op::STOP])),
+            gas_limit: 1_000_000,
+            reservoir: 1_000_000,
+            ..Default::default()
+        };
+        let result = Host::execute_message(&mut host, &mut message).unwrap();
+        assert!(result.is_success());
+        spent.push(result.gas.spent());
+    }
+    assert_eq!(spent[0], spent[1]);
+}
+
+#[test]
+fn tcreate_endowment_is_charged_before_the_child_gas_split() {
+    let mut host = host();
+    let mut init = Vec::new();
+    push_address(&mut init, &Address::repeat_byte(0x44));
+    init.extend([op::BALANCE, op::POP, op::STOP]);
+    let caller = Address::repeat_byte(0x11);
+    let mut code = create_opcode(&init, 1, &[]);
+    return_top_word(&mut code);
+    let mut message = MessageExt {
+        destination: caller,
+        code_address: caller,
+        code: legacy_bytecode(code),
+        gas_limit: 200_000,
+        reservoir: 0,
+        ..Default::default()
+    };
+    let result = Host::execute_message(&mut host, &mut message).unwrap();
+    assert!(result.is_success());
+    assert_ne!(Word::from_be_slice(&result.output), Word::ZERO);
+    assert_eq!(result.gas.state_gas_spent(), 183_600);
+}
+
+#[test]
+fn transient_balance_refill_can_pay_for_persistent_create_children() {
+    for opcode in [op::CREATE, op::CREATE2] {
+        let mut host = host();
+        let mut init = create_opcode(&[op::STOP], 7, &[]);
+        let position = init.iter().rposition(|byte| *byte == op::TCREATE).unwrap();
+        init[position] = opcode;
+        return_top_word(&mut init);
+        let caller = Address::repeat_byte(0x11);
+        let target =
+            derive_create_destination(MessageKind::TCreate, &caller, &B256::ZERO, &init, 0);
+        let mut message = MessageExt {
+            kind: MessageKind::TCreate,
+            caller,
+            destination: target,
+            call_target: target,
+            code_address: target,
+            depth: 1,
+            gas_limit: 200_000,
+            reservoir: 0,
+            value: Word::from(7),
+            code: legacy_bytecode(init),
+            ..Default::default()
+        };
+        let result = Host::execute_message(&mut host, &mut message).unwrap();
+        assert!(result.is_success(), "{opcode:#x}: {:?}", result.stop);
+        let child = Address::from_slice(&result.output[12..]);
+        assert_ne!(child, Address::ZERO);
+        assert_eq!(host.state.account(&child).unwrap().balance(), Word::from(7));
+        assert_eq!(host.state.account(&target).unwrap().balance(), Word::ZERO);
+        assert_eq!(result.gas.state_gas_spent(), 183_600);
+    }
+}
+
+#[test]
+fn legacy_transaction_can_fund_transient_account_with_call_stipend() {
+    let factory = Address::repeat_byte(0x11);
+    let sender = Address::repeat_byte(0x22);
+    let init = [op::STOP];
+    let target = derive_create_destination(MessageKind::TCreate, &factory, &B256::ZERO, &init, 0);
+    let mut code = create_opcode(&init, 0, &[op::POP]);
+    code.extend(value_call(target, 1, 0));
+    return_top_word(&mut code);
+    for enabled in [false, true] {
+        let mut version = Version::new(SpecId::BOGOTA);
+        version.features.set(EvmFeatures::EIP8360, enabled);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            &sender,
+            AccountInfo::default().with_balance(Word::from(1_000_000_000)),
+        );
+        db.insert_account_info(
+            &factory,
+            AccountInfo::default()
+                .with_balance(Word::from(1_000))
+                .with_code(legacy_bytecode(code.clone())),
+        );
+        let mut evm = TestEvm::new_with_execution_config(
+            ExecutionConfig::for_spec_and_version(SpecId::BOGOTA, version),
+            SpecId::BOGOTA,
+            BlockEnvExt::default(),
+            ethereum_tx_registry(SpecId::BOGOTA),
+            db,
+            Precompiles::base(SpecId::BOGOTA),
+        );
+        // This ordinary gas limit is below the execution cap, so the transaction has no reservoir.
+        let tx = Recovered::new_unchecked(
+            TxEnvelope::Legacy(TxLegacy {
+                gas_limit: 1_000_000,
+                to: TxKind::Call(factory),
+                ..Default::default()
+            }),
+            sender,
+        );
+        let result = evm.transact(&tx).unwrap().commit();
+        assert_eq!(result.status, enabled);
+        if enabled {
+            assert_eq!(Word::from_be_slice(&result.output), Word::ONE);
+            assert_eq!(result.state_gas_spent, 183_600);
+            assert_eq!(evm.state.account(&target).unwrap().balance(), Word::ONE);
+        } else {
+            assert_eq!(result.stop, InstrStop::OpcodeNotFound);
         }
     }
 }

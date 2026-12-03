@@ -124,7 +124,8 @@ use crate::{
     env::{BlockEnv, TxEnv},
     interpreter::{
         Gas, GasTracker, Host, InstrStop, Interpreter, InterpreterPool, Memory, Message,
-        MessageKind, MessageResult, MessageResultExt, Word, create_preaccess_failure,
+        MessageKind, MessageResult, MessageResultExt, TransferStateGas, Word,
+        create_preaccess_failure,
     },
     registry::{HandlerResult, TxRegistry},
     trustme,
@@ -1568,6 +1569,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
         halted: Option<MessageResult<T>>,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if self.current_frame.is_none() {
             self.interpreter_pool.trim();
@@ -1577,11 +1579,11 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             rt.enter_scope();
         }
         let result = if self.inspector.is_some() {
-            self.execute_message_inspected(message, &mut checkpoint, halted)
+            self.execute_message_inspected(message, &mut checkpoint, halted, value_transfer_prepaid)
         } else if let Some(halted) = halted {
             Ok(halted)
         } else {
-            self.execute_message_impl(message, &mut checkpoint)
+            self.execute_message_impl(message, &mut checkpoint, value_transfer_prepaid)
         };
         let success = result.as_ref().is_ok_and(|r| r.stop.is_success());
         if let Some(rt) = &mut self.frame_tx {
@@ -1600,18 +1602,19 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
         rollback_checkpoint: &mut StateCheckpoint,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if let Some(result) = self.execute_default_frame(message)? {
             return Ok(result);
         }
         let mut result = match message.kind {
             MessageKind::Create | MessageKind::Create2 | MessageKind::TCreate => {
-                self.execute_create_message(message, rollback_checkpoint)
+                self.execute_create_message(message, rollback_checkpoint, value_transfer_prepaid)
             }
             MessageKind::Call
             | MessageKind::CallCode
             | MessageKind::DelegateCall
-            | MessageKind::StaticCall => self.execute_call_message(message),
+            | MessageKind::StaticCall => self.execute_call_message(message, value_transfer_prepaid),
         }?;
         // Settle the returning frame's gas for its stop reason at this single exit,
         // rather than in each result builder, so every consumer (parent
@@ -1633,12 +1636,17 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         message: &'frame mut Message<T>,
         rollback_checkpoint: &mut StateCheckpoint,
         halted: Option<MessageResult<T>>,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         let guard = self.enter_execution();
         let Some(inspector) = guard.evm.active_inspector() else {
             return match halted {
                 Some(result) => Ok(result),
-                None => guard.evm.execute_message_impl(message, rollback_checkpoint),
+                None => guard.evm.execute_message_impl(
+                    message,
+                    rollback_checkpoint,
+                    value_transfer_prepaid,
+                ),
             };
         };
         // SAFETY: The inspector is stored in `self`; the execution guard prevents inspector
@@ -1690,9 +1698,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         } else if let Some(halted) = halted {
             Ok(halted)
         } else {
-            inspected
-                .map(Ok)
-                .unwrap_or_else(|| guard.evm.execute_message_impl(message, rollback_checkpoint))
+            inspected.map(Ok).unwrap_or_else(|| {
+                guard.evm.execute_message_impl(message, rollback_checkpoint, value_transfer_prepaid)
+            })
         };
 
         if let Ok(result) = &mut result {
@@ -1722,6 +1730,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
         rollback_checkpoint: &mut StateCheckpoint,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if let Err(error) = self.prepare_create_message(message) {
             return match error {
@@ -1750,7 +1759,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         if self.feature(EvmFeatures::EIP8360) && !message.value.is_zero() {
             initial_gas.tracker_mut().set_isolated_state(self.frame_tx.is_some());
             if let Err(error) = self.meter_transient_transfer(
-                &mut initial_gas,
+                (!value_transfer_prepaid).then_some(&mut initial_gas),
                 &message.caller,
                 &message.destination,
                 &message.value,
@@ -1964,6 +1973,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     fn execute_call_message(
         &mut self,
         message: &mut Message<T>,
+        value_transfer_prepaid: bool,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if message.depth > self.max_call_depth() {
             return Ok(Self::error_message_result(
@@ -1991,7 +2001,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             if self.feature(EvmFeatures::EIP8360) && !message.value.is_zero() {
                 initial_gas.tracker_mut().set_isolated_state(self.frame_tx.is_some());
                 if let Err(error) = self.meter_transient_transfer(
-                    &mut initial_gas,
+                    (!value_transfer_prepaid).then_some(&mut initial_gas),
                     &message.caller,
                     &message.destination,
                     &message.value,
@@ -2183,12 +2193,16 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
 
     fn meter_transient_transfer(
         &mut self,
-        gas: &mut Gas,
+        mut gas: Option<&mut Gas>,
         from: &Address,
         to: &Address,
         value: &Word,
     ) -> Result<(), HostError> {
-        if !self.feature(EvmFeatures::EIP8360) || value.is_zero() || from == to {
+        if !self.feature(EvmFeatures::EIP8360)
+            || value.is_zero()
+            || from == to
+            || (gas.is_none() && self.frame_tx.is_none())
+        {
             return Ok(());
         }
         for (address, debit) in [(from, true), (to, false)] {
@@ -2206,7 +2220,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             drop(account);
             let amount = self.version().gas_params.new_account_state_gas();
             if previous.is_zero() && !current.is_zero() {
-                if transient {
+                if transient && let Some(gas) = gas.as_deref_mut() {
                     gas.spend_state(amount)?;
                 }
                 if let Some(rt) = &mut self.frame_tx {
@@ -2217,7 +2231,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
                     .frame_tx
                     .as_mut()
                     .map_or(amount, |rt| rt.account_state_gas(*address, 0, amount));
-                gas.refill_reservoir(refill);
+                if let Some(gas) = gas.as_deref_mut() {
+                    gas.refill_reservoir(refill);
+                }
             }
         }
         Ok(())
@@ -2246,7 +2262,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         message: &mut Message<T>,
         result: MessageResult<T>,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        self.execute_message_inner(message, Some(result))
+        self.execute_message_inner(message, Some(result), false)
     }
 }
 
@@ -2431,7 +2447,57 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        self.execute_message_inner(message, None)
+        self.execute_message_inner(message, None, false)
+    }
+
+    #[inline]
+    fn execute_prepaid_message(
+        &mut self,
+        message: &mut Message<T>,
+    ) -> Result<MessageResult<T>, ExecutionError> {
+        self.execute_message_inner(message, None, true)
+    }
+
+    fn value_transfer_state_gas(
+        &mut self,
+        kind: MessageKind,
+        from: Address,
+        to: Address,
+        value: Word,
+        depth: u16,
+    ) -> Result<TransferStateGas, HostError> {
+        let mut adjustment = TransferStateGas::default();
+        if !self.feature(EvmFeatures::EIP8360)
+            || value.is_zero()
+            || from == to
+            || depth > self.max_call_depth()
+        {
+            return Ok(adjustment);
+        }
+        let amount = self.version().gas_params.new_account_state_gas();
+        let source = self.state.account(&from)?;
+        if source.balance() < value {
+            return Ok(adjustment);
+        }
+        if source.is_transient_created()
+            && source.original().is_none_or(|info| info.balance.is_zero())
+            && source.balance() == value
+        {
+            adjustment.refill =
+                self.frame_tx.as_ref().map_or(amount, |rt| rt.account_refill(from, amount));
+        }
+        drop(source);
+        let target = self.state.account(&to)?;
+        if kind.is_create() && (target.nonce() != 0 || !target.is_empty_code_hash()) {
+            return Ok(TransferStateGas::default());
+        }
+        if (target.is_transient_created() || kind == MessageKind::TCreate)
+            && target.original().is_none_or(|info| info.balance.is_zero())
+            && target.balance().is_zero()
+        {
+            adjustment.charge = amount;
+        }
+        Ok(adjustment)
     }
 
     fn frame_transaction_active(&self) -> bool {

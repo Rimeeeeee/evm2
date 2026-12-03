@@ -311,6 +311,14 @@ impl FrameTransactionRuntime {
         self.refill_state_gas(address, Some(key), refill)
     }
 
+    pub(super) fn account_refill(&self, address: Address, amount: u64) -> u64 {
+        if self.state_gas.owners.get(&(address, None)) == Some(&self.current_frame_index) {
+            amount
+        } else {
+            0
+        }
+    }
+
     pub(super) fn account_state_gas(&mut self, address: Address, charge: u64, refill: u64) -> u64 {
         self.record_state_gas(address, None, charge);
         self.refill_state_gas(address, None, refill)

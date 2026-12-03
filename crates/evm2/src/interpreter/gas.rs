@@ -131,6 +131,59 @@ pub(crate) const EIP2780_TX_BASE_COST: u32 = 12_000;
 /// transactions no longer pay any value-based charge.
 pub(crate) const EIP2780_TX_VALUE_COST: u32 = 6_000;
 
+/// A calling opcode's state-gas adjustment, reversible when its child fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallStateGas {
+    charged: u64,
+    refilled: u64,
+    execution_charged: u64,
+    execution_refilled: u64,
+}
+
+impl CallStateGas {
+    /// Applies a refill and then a charge before forwarding child gas.
+    /// A failed charge exceptionally halts the calling frame.
+    #[inline]
+    pub fn charge(gas: &mut GasTracker, charged: u64, refilled: u64) -> Result<Self> {
+        if charged == 0 && refilled == 0 {
+            return Ok(Self::default());
+        }
+        let remaining = gas.remaining;
+        gas.refill_reservoir(refilled);
+        gas.spend_state(charged)?;
+        Ok(Self {
+            charged,
+            refilled,
+            execution_charged: remaining.saturating_sub(gas.remaining),
+            execution_refilled: gas.remaining.saturating_sub(remaining),
+        })
+    }
+
+    /// Undoes only this opcode's state-gas delta after merging a failed child.
+    /// Halts if the child consumed execution gas that the reverted refill had supplied.
+    #[inline]
+    pub fn revert(self, gas: &mut GasTracker) -> Result {
+        if self == Self::default() {
+            return Ok(());
+        }
+        let execution = i128::from(self.execution_charged) - i128::from(self.execution_refilled);
+        let state = i128::from(self.charged) - i128::from(self.refilled);
+        let remaining = u64::try_from(i128::from(gas.remaining) + execution)
+            .map_err(|_| InstrStop::OutOfGas)?;
+        let reservoir = u64::try_from(i128::from(gas.reservoir) + state - execution)
+            .map_err(|_| InstrStop::OutOfGas)?;
+        let spilled = u64::try_from(i128::from(gas.state_gas_spilled) - execution)
+            .map_err(|_| InstrStop::OutOfGas)?;
+        let spent = i64::try_from(i128::from(gas.state_gas_spent) - state)
+            .map_err(|_| InstrStop::OutOfGas)?;
+        gas.remaining = remaining;
+        gas.reservoir = reservoir;
+        gas.state_gas_spilled = spilled;
+        gas.state_gas_spent = spent;
+        Ok(())
+    }
+}
+
 /// Tracks execution, state, and refunded gas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct GasTracker {
@@ -1074,5 +1127,40 @@ mod tests {
         let mut gas = GasTracker::new_with_execution_gas_and_reservoir(0, 5);
         assert!(gas.try_spend_state(5).is_ok());
         assert_eq!((gas.reservoir(), gas.remaining(), gas.state_gas_spent()), (0, 0, 5));
+    }
+
+    #[test]
+    fn call_state_gas_failure_restores_lifo_pools() {
+        for reservoir in [0, 100_000, 183_600, 200_000] {
+            for (charge, refill) in [(183_600, 0), (0, 183_600), (183_600, 183_600)] {
+                for stop in [InstrStop::Revert, InstrStop::InvalidFEOpcode] {
+                    let mut gas =
+                        GasTracker::new_with_execution_gas_and_reservoir(1_000_000, reservoir);
+                    gas.spend_state(10_000).unwrap();
+                    let mut expected = gas;
+                    let adjustment = CallStateGas::charge(&mut gas, charge, refill).unwrap();
+                    let mut child =
+                        GasTracker::new_with_execution_gas_and_reservoir(5_000, gas.reservoir());
+                    gas.spend(5_000).unwrap();
+                    child.spend(1_000).unwrap();
+                    child.settle_gas(stop);
+                    gas.merge_child_gas(child, stop);
+                    adjustment.revert(&mut gas).unwrap();
+                    expected.spend(if stop.is_revert() { 1_000 } else { 5_000 }).unwrap();
+                    assert_eq!(gas, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reverting_a_consumed_call_refill_halts_without_wrapping_gas() {
+        let mut gas = GasTracker::new(1_000_000);
+        gas.spend_state(183_600).unwrap();
+        let adjustment = CallStateGas::charge(&mut gas, 0, 183_600).unwrap();
+        gas.spend(900_000).unwrap();
+        let before = gas;
+        assert_eq!(adjustment.revert(&mut gas), Err(InstrStop::OutOfGas));
+        assert_eq!(gas, before);
     }
 }

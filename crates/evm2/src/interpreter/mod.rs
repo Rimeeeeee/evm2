@@ -1,7 +1,7 @@
 //! EVM interpreter.
 
 pub mod gas;
-pub use gas::{Gas, GasTracker, MemoryGas};
+pub use gas::{CallStateGas, Gas, GasTracker, MemoryGas};
 
 #[macro_use]
 mod utils;
@@ -38,7 +38,7 @@ pub use message::{
 };
 
 mod host;
-pub use host::{Host, MessageResult, MessageResultExt};
+pub use host::{Host, MessageResult, MessageResultExt, TransferStateGas};
 
 mod runtime;
 pub(crate) use runtime::InterpreterPool;

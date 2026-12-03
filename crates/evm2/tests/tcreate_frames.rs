@@ -165,3 +165,54 @@ fn a_later_frame_cannot_spend_a_refill_owned_by_an_earlier_frame() {
     assert_eq!(evm.state_mut().account(&target).unwrap().balance(), U256::from(7));
     assert_eq!(common::stored(&mut evm, helper, U256::ZERO), U256::ZERO);
 }
+
+#[test]
+fn failed_value_call_preserves_the_earlier_frames_balance_charge() {
+    let helper = Address::with_last_byte(0xc0);
+    let runtime = [
+        op::PUSH0,
+        op::PUSH0,
+        op::PUSH0,
+        op::PUSH0,
+        op::PUSH1,
+        7,
+        op::PUSH1,
+        0xc0,
+        op::PUSH2,
+        0xc3,
+        0x50,
+        op::CALL,
+        op::POP,
+        op::STOP,
+    ];
+    let mut init = Vec::new();
+    push(&mut init, U256::from_be_slice(&runtime));
+    init.extend([op::PUSH0, op::MSTORE]);
+    push(&mut init, U256::from(runtime.len()));
+    push(&mut init, U256::from(32 - runtime.len()));
+    init.push(op::RETURN);
+    let body = create_code(&init, 7);
+    let db = common::database_with_nonce_manager([
+        (SENDER, APPROVE_BOTH),
+        (BODY, &body),
+        (helper, &[op::INVALID]),
+    ]);
+    let mut evm = common::evm(db);
+    let mut version = Version::new(SpecId::BOGOTA);
+    version.features.insert(EvmFeatures::EIP8360);
+    let cost = version.gas_params.new_account_state_gas();
+    common::set_version(&mut evm, version);
+    let target = derive_create_destination(MessageKind::TCreate, &BODY, &B256::ZERO, &init, 0);
+    let tx = recovered(payload(vec![
+        frame(FrameMode::Verify, SENDER),
+        frame(FrameMode::Sender, BODY),
+        frame(FrameMode::Default, target),
+    ]));
+    let result = evm.transact(&tx).unwrap().commit();
+    assert!(result.status);
+    let outcome = result.frame.unwrap();
+    assert!(outcome.receipts.iter().all(|r| r.status == FrameStatus::Success));
+    assert_eq!(outcome.receipts[1].gas_used.state, cost);
+    assert_eq!(outcome.receipts[2].gas_used.state, 0);
+    assert_eq!(evm.state_mut().account(&target).unwrap().balance(), U256::from(7));
+}

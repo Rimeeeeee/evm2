@@ -310,16 +310,10 @@ impl GasParams {
         self.get(GasId::Create).saturating_add(self.keccak256_word_cost(len))
     }
 
-    /// EIP-8360 base, non-refundable account write, and initcode hashing costs.
-    /// The destination's actual warm/cold access is charged separately.
+    /// EIP-8360 base plus CREATE2's flat access/write and initcode hashing costs.
     #[inline]
     pub const fn tcreate_cost(&self, len: usize) -> u64 {
-        let cold_access = self
-            .get(GasId::WarmStorageReadCost)
-            .saturating_add(self.cold_account_additional_cost());
-        100u64
-            .saturating_add(self.get(GasId::Create).saturating_sub(cold_access))
-            .saturating_add(self.keccak256_word_cost(len))
+        100u64.saturating_add(self.create2_cost(len))
     }
 
     /// Returns `CALL` stipend reduction.
