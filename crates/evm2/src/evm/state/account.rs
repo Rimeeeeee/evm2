@@ -167,6 +167,8 @@ bitflags! {
         /// The account is touched for transaction-finalization account-lifetime rules. Kept
         /// through finalization.
         const TOUCHED = 1 << 1;
+        /// The live account was created by TCREATE in this transaction.
+        const TRANSIENT_CREATED = 1 << 2;
         /// The account has been self-destructed in the current transaction. Kept through
         /// finalization, also on an EIP-8246 survivor.
         const DESTROYED = 1 << 3;
@@ -675,6 +677,19 @@ impl<'a, 'db> AccountHandle<'a, 'db> {
     pub fn mark_created(&mut self) {
         self.record_change();
         self.tracked.mark_created();
+    }
+
+    /// Marks a transient creation without discarding pre-existing storage.
+    pub(crate) fn mark_transient_created(&mut self) {
+        self.record_change();
+        self.tracked.mark_created();
+        self.tracked.flags.insert(AccountFlags::TRANSIENT_CREATED);
+    }
+
+    /// Whether this account is a live EIP-8360 account.
+    #[inline]
+    pub(crate) const fn is_transient_created(&self) -> bool {
+        self.tracked.flags.contains(AccountFlags::TRANSIENT_CREATED)
     }
 
     /// Marks the account as created like [`Self::mark_created`] and discards its old storage, so

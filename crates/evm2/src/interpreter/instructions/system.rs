@@ -408,7 +408,7 @@ fn create_inner<T: EvmTypesHost>(
 /// Both hooks may charge or credit `gas` or fail the instruction, as in [`call_with`].
 #[inline]
 pub fn create_with<T: EvmTypesHost>(
-    mut stack: StackMut<'_>,
+    stack: StackMut<'_>,
     gas: &mut Gas,
     state: &mut InterpreterState<'_, '_, T>,
     is_create2: bool,
@@ -420,8 +420,48 @@ pub fn create_with<T: EvmTypesHost>(
         &MessageResult<T>,
     ) -> Result,
 ) -> Result {
-    require_non_staticcall(state)?;
+    create_kind_with(
+        stack,
+        gas,
+        state,
+        if is_create2 { MessageKind::Create2 } else { MessageKind::Create },
+        before,
+        after,
+    )
+}
 
+#[instruction(no_stack_preamble, hooked)]
+pub fn tcreate(cx: _) -> Result {
+    if !cx.state.feature(EvmFeatures::EIP8360) {
+        return Err(InstrStop::OpcodeNotFound);
+    }
+    create_kind_with(
+        stack,
+        cx.gas,
+        cx.state,
+        MessageKind::TCreate,
+        |_, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
+    )
+}
+
+#[inline]
+fn create_kind_with<T: EvmTypesHost>(
+    mut stack: StackMut<'_>,
+    gas: &mut Gas,
+    state: &mut InterpreterState<'_, '_, T>,
+    kind: MessageKind,
+    before: impl FnOnce(&mut Gas, &mut InterpreterState<'_, '_, T>, &mut Message<T>) -> Result,
+    after: impl FnOnce(
+        &mut Gas,
+        &mut InterpreterState<'_, '_, T>,
+        &Message<T>,
+        &MessageResult<T>,
+    ) -> Result,
+) -> Result {
+    require_non_staticcall(state)?;
+    let transient = kind == MessageKind::TCreate;
+    let is_create2 = kind != MessageKind::Create;
     let [value, offset, len] = stack.popn::<3>()?;
     let salt = if is_create2 { Some(stack.pop()?) } else { None };
 
@@ -434,14 +474,15 @@ pub fn create_with<T: EvmTypesHost>(
     }
     let code_range = resize_memory_range(gas, state, offset, Word::from(len))?;
     let input = memory_range_bytes(state, code_range)?;
-    let create_cost = if is_create2 {
+    let create_cost = if transient {
+        state.gas_params().tcreate_cost(len)
+    } else if is_create2 {
         state.gas_params().create2_cost(len)
     } else {
         state.gas_params().get(GasId::Create)
     };
     gas.spend(create_cost)?;
 
-    let kind = if is_create2 { MessageKind::Create2 } else { MessageKind::Create };
     let current = state.message();
     let caller = current.destination;
     let depth = current.depth.saturating_add(1);
@@ -490,7 +531,18 @@ pub fn create_with<T: EvmTypesHost>(
 
         // The destination is loaded here and made warm. Balance, nonce, and depth pre-access
         // failures return above before the destination is accessed.
-        if state
+        if transient {
+            gas.spend(state.gas_params().get(GasId::WarmStorageReadCost))?;
+            let cold = state.gas_params().cold_account_additional_cost();
+            let skip_cold_load = gas.remaining() < cold;
+            let target = state
+                .host()
+                .load_account(&destination, false, skip_cold_load)
+                .map_err(|error| state.fail(error))?;
+            if target.is_cold {
+                gas.spend(cold)?;
+            }
+        } else if state
             .host()
             .load_account(&destination, false, false)
             .map_err(|error| state.fail(error))?
@@ -585,6 +637,11 @@ pub fn selfdestruct(cx: _, [target]: [Word]) -> Result {
         res.target_is_empty,
     );
     cx.gas.spend(cx.state.gas_params().selfdestruct_cost(should_charge_topup, res.is_cold))?;
+    if res.balance_state_gas < 0 {
+        cx.gas.refill_reservoir(res.balance_state_gas.unsigned_abs());
+    } else {
+        cx.gas.spend_state(res.balance_state_gas as u64)?;
+    }
     // EIP-8037: sending balance to a new account via SELFDESTRUCT charges the
     // new-account state gas from the reservoir.
     if should_charge_topup && cx.state.feature(EvmFeatures::EIP8037) {

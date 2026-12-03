@@ -264,6 +264,7 @@ const fn opcode_color_by_byte(byte: u8) -> &'static str {
         | CALLCODE
         | DELEGATECALL
         | CREATE2
+        | TCREATE
         | STATICCALL
         | LOG0..=LOG4 => GREEN,
         // Arithmetic, comparison, bitwise, keccak.

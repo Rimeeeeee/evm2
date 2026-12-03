@@ -72,14 +72,14 @@ struct FrameScope {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct FrameStateGas {
-    /// Top-level frame owning each outstanding storage charge.
-    owners: HashMap<(Address, U256), usize>,
+    /// Top-level frame owning each outstanding storage or account-balance charge.
+    owners: HashMap<(Address, Option<U256>), usize>,
     journal: Vec<FrameStateGasJournalEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FrameStateGasJournalEntry {
-    Owner { slot: (Address, U256), previous: Option<usize> },
+    Owner { slot: (Address, Option<U256>), previous: Option<usize> },
     GasUsed { frame_index: usize, previous: u64 },
 }
 
@@ -240,8 +240,8 @@ impl FrameTransactionRuntime {
         }
     }
 
-    /// Attributes a successful storage-creation state-gas charge to the current frame.
-    fn record_sstore_state_gas(&mut self, address: Address, key: U256, amount: u64) {
+    /// Attributes a successful state-gas charge to the current frame.
+    fn record_state_gas(&mut self, address: Address, key: Option<U256>, amount: u64) {
         if amount == 0 {
             return;
         }
@@ -263,8 +263,8 @@ impl FrameTransactionRuntime {
             gas_used.checked_add(amount).expect("frame state gas is bounded by its u64 limit");
     }
 
-    /// Applies a storage-restoration refill and returns the amount spendable by this frame.
-    fn refill_sstore_state_gas(&mut self, address: Address, key: U256, amount: u64) -> u64 {
+    /// Applies a restoration refill and returns the amount spendable by this frame.
+    fn refill_state_gas(&mut self, address: Address, key: Option<U256>, amount: u64) -> u64 {
         if amount == 0 {
             return 0;
         }
@@ -307,8 +307,13 @@ impl FrameTransactionRuntime {
         charge: u64,
         refill: u64,
     ) -> u64 {
-        self.record_sstore_state_gas(address, key, charge);
-        self.refill_sstore_state_gas(address, key, refill)
+        self.record_state_gas(address, Some(key), charge);
+        self.refill_state_gas(address, Some(key), refill)
+    }
+
+    pub(super) fn account_state_gas(&mut self, address: Address, charge: u64, refill: u64) -> u64 {
+        self.record_state_gas(address, None, charge);
+        self.refill_state_gas(address, None, refill)
     }
 
     pub(super) fn trace_value(

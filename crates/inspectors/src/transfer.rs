@@ -115,6 +115,7 @@ impl TransferInspector {
             MessageKind::Call => TransferKind::Call,
             MessageKind::Create => TransferKind::Create,
             MessageKind::Create2 => TransferKind::Create2,
+            MessageKind::TCreate => TransferKind::TCreate,
             _ => return,
         };
 
@@ -253,6 +254,8 @@ pub enum TransferKind {
     Create,
     /// A CREATE2 operation
     Create2,
+    /// A transient contract creation (EIP-8360).
+    TCreate,
     /// A SELFDESTRUCT operation
     SelfDestruct,
 }

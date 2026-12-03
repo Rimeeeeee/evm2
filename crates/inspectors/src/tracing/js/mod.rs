@@ -694,7 +694,13 @@ impl JsInspector {
         // evm2's CALL/CREATE step_end runs after the child has returned and merged its refund.
         let frame_refund = if matches!(
             pending.instruction.op,
-            op::CALL | op::CALLCODE | op::DELEGATECALL | op::STATICCALL | op::CREATE | op::CREATE2
+            op::CALL
+                | op::CALLCODE
+                | op::DELEGATECALL
+                | op::STATICCALL
+                | op::CREATE
+                | op::CREATE2
+                | op::TCREATE
         ) {
             pending.frame_refund
         } else {
@@ -1322,9 +1328,10 @@ const fn should_fault(stop: InstrStop, opcode: u8, stack_len: usize) -> bool {
         | InstrStop::CreateInitCodeSizeLimit
         | InstrStop::CallNotAllowedInsideStatic => false,
         // LOG and TSTORE check write protection during execution, unlike these opcodes.
-        InstrStop::StateChangeDuringStaticCall => {
-            !matches!(opcode, op::SSTORE | op::CREATE | op::CREATE2 | op::SELFDESTRUCT)
-        }
+        InstrStop::StateChangeDuringStaticCall => !matches!(
+            opcode,
+            op::SSTORE | op::CREATE | op::CREATE2 | op::TCREATE | op::SELFDESTRUCT
+        ),
         _ => !stop.is_success() && !stop.is_out_of_gas(),
     }
 }

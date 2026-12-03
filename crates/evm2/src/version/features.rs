@@ -275,6 +275,8 @@ evm_features! {
     EIP4758,
     /// Applies [EIP-8151](https://eips.ethereum.org/EIPS/eip-8151) recovery restrictions.
     EIP8151,
+    /// Experimental transient creation (EIP-8360). Disabled unless explicitly enabled.
+    EIP8360,
 }
 
 #[cfg(test)]

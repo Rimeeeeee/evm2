@@ -153,6 +153,7 @@ impl<T: EvmTypesHost> Inspector<T> for OpcodeGasInspector {
         let opcode = match message.kind {
             MessageKind::Create => op::CREATE,
             MessageKind::Create2 => op::CREATE2,
+            MessageKind::TCreate => op::TCREATE,
             _ => return,
         };
         self.exclude_child_gas(opcode, result.gas.spent());

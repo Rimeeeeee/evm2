@@ -625,6 +625,8 @@ opcodes! {
     0xF3 => RETURN => r#return => stack_io(2, 0), terminating;
     0xF4 => DELEGATECALL => delegatecall => stack_io(6, 1);
     0xF5 => CREATE2 => create<true> => stack_io(4, 1);
+    // EIP-8360 leaves the byte unassigned; 0xf6 is an experimental assignment.
+    0xF6 => TCREATE => tcreate => stack_io(4, 1);
     // 0xF6
     // 0xF7
     // 0xF8

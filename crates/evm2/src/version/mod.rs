@@ -116,6 +116,13 @@ impl Version {
     #[inline]
     pub const fn assert_valid(&self) {
         assert!(
+            !self.feature(EvmFeatures::EIP8360)
+                || (self.feature(EvmFeatures::EIP8037)
+                    && self.feature(EvmFeatures::EIP161)
+                    && self.feature(EvmFeatures::EIP3860)),
+            "EIP-8360 requires EIP-8037, EIP-161, and EIP-3860"
+        );
+        assert!(
             self.gas_params.get(GasId::MaxRefundQuotient) != 0,
             "max refund quotient must be non-zero"
         );
@@ -978,6 +985,7 @@ evm_versions! {
             TXTRACE: WARM_STORAGE_READ_COST,
             EVENTDATACOPY: VERYLOW,
             SETCODEFROM: ZERO,
+            TCREATE: ZERO,
         ],
         dynamic_gas: [
             SetCodeFromWrite: 9000,
@@ -1140,6 +1148,7 @@ macro_rules! op_instr {
     (@path $ty:ident, RETURN) => { instr::r#return<$ty> };
     (@path $ty:ident, DELEGATECALL) => { instr::delegatecall<$ty> };
     (@path $ty:ident, CREATE2) => { instr::create<$ty, true> };
+    (@path $ty:ident, TCREATE) => { instr::tcreate<$ty> };
     (@path $ty:ident, STATICCALL) => { instr::staticcall<$ty> };
     (@path $ty:ident, REVERT) => { instr::revert<$ty> };
     (@path $ty:ident, INVALID) => { instr::invalid<$ty> };

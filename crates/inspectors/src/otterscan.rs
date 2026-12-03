@@ -38,7 +38,7 @@ impl InternalOperationsInspector {
         }
         let r#type = match message.kind {
             MessageKind::Call if !message.value.is_zero() => OperationType::OpTransfer,
-            MessageKind::Create => OperationType::OpCreate,
+            MessageKind::Create | MessageKind::TCreate => OperationType::OpCreate,
             MessageKind::Create2 => OperationType::OpCreate2,
             _ => return,
         };

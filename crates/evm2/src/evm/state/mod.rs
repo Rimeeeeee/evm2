@@ -725,13 +725,23 @@ impl<'a> State<'a> {
     /// loading or warming a slot records the same journal entries as [`AccountHandle::storage`].
     #[inline(always)]
     pub fn storage<'s>(&'s mut self, address: &'s Address) -> DbResult<StorageHandle<'s, 'a>> {
+        self.storage_with_transient_status(address).map(|(storage, _)| storage)
+    }
+
+    /// Loads storage metadata and its EIP-8360 restriction through the same account lookup.
+    #[inline(always)]
+    pub(crate) fn storage_with_transient_status<'s>(
+        &'s mut self,
+        address: &'s Address,
+    ) -> DbResult<(StorageHandle<'s, 'a>, bool)> {
         let State { accounts, storage_pool, inner, .. } = self;
         let account = Self::account_raw(inner, accounts, address)?;
-        if account.storage.slots.capacity() == 0 {
+        let transient = account.flags.contains(AccountFlags::TRANSIENT_CREATED);
+        if !transient && account.storage.slots.capacity() == 0 {
             account.storage.slots = storage_pool.take();
         }
         let discards_storage = account.discards_storage();
-        Ok(StorageHandle::new(address, &mut account.storage, discards_storage, inner))
+        Ok((StorageHandle::new(address, &mut account.storage, discards_storage, inner), transient))
     }
 
     /// Checks slot warmth without loading its account or recording a BAL access.
@@ -854,6 +864,27 @@ impl<'a> State<'a> {
         value: &Word,
         features: EvmFeatures,
     ) -> DbResult<Result<(), InstrStop>> {
+        self.create_account_inner(caller, address, value, features, false)
+    }
+
+    pub(crate) fn create_transient_account(
+        &mut self,
+        caller: &Address,
+        address: &Address,
+        value: &Word,
+        features: EvmFeatures,
+    ) -> DbResult<Result<(), InstrStop>> {
+        self.create_account_inner(caller, address, value, features, true)
+    }
+
+    fn create_account_inner(
+        &mut self,
+        caller: &Address,
+        address: &Address,
+        value: &Word,
+        features: EvmFeatures,
+        transient: bool,
+    ) -> DbResult<Result<(), InstrStop>> {
         // TODO check order of operations, we could potentially simplify it and do a lot more with
         // only one hashmap lookup.
         let mut target = self.account(address)?;
@@ -888,7 +919,11 @@ impl<'a> State<'a> {
             #[cfg(feature = "account-ext")]
             extension,
         };
-        target.mark_created_discarding_storage();
+        if transient {
+            target.mark_transient_created();
+        } else {
+            target.mark_created_discarding_storage();
+        }
         target.touch();
         Ok(Ok(()))
     }
@@ -1023,7 +1058,22 @@ impl<'a> State<'a> {
         let eip161 = version.feature(EvmFeatures::EIP161);
         let mut destroyed = Vec::new();
         let mut finalize = Vec::new();
-        for (&address, entry) in &self.accounts {
+        for (&address, entry) in &mut self.accounts {
+            if entry.flags.contains(AccountFlags::TRANSIENT_CREATED) {
+                if let Some(info) = &mut entry.present {
+                    info.nonce = 0;
+                    info.code_hash = KECCAK256_EMPTY;
+                    info.code = Some(Bytecode::default());
+                }
+                // Only the balance survives. Never publish transient bytecode, nonces or a
+                // persistent-storage wipe to the BAL or to the block state transition.
+                entry.flags.remove(
+                    AccountFlags::TRANSIENT_CREATED
+                        | AccountFlags::CREATED
+                        | AccountFlags::CODE_CHANGED
+                        | AccountFlags::CODE_ADOPTED,
+                );
+            }
             if entry.flags.contains(AccountFlags::DESTROYED) {
                 destroyed.push(address);
             } else if entry.flags.contains(AccountFlags::TOUCHED)

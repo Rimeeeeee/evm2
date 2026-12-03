@@ -821,6 +821,7 @@ impl<'a> GethTraceBuilder<'a> {
             CallKind::StaticCall => CallFrameType::StaticCall,
             CallKind::Create => CallFrameType::Create,
             CallKind::Create2 => CallFrameType::Create2,
+            CallKind::TCreate => CallFrameType::TCreate,
             CallKind::AuthCall => CallFrameType::Call,
         }
     }
