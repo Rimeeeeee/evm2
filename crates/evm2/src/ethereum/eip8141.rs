@@ -25,9 +25,12 @@ use alloy_eips::{
         ENTRY_POINT, Eip8141Error, FRAME_TX_INTRINSIC_COST, FRAME_TX_PER_FRAME_COST, Frame,
         FrameGasUsed, FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES, SignatureScheme,
     },
-    eip8250::{MAX_NONCE_KEYS, NONCE_MANAGER, nonce_calldata, nonce_slot, validate_nonce_keys},
+    eip8250::{
+        MAX_NONCE_KEYS, NONCE_MANAGER, NONCE_MANAGER_CODE, nonce_calldata, nonce_slot,
+        validate_nonce_keys,
+    },
 };
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use core::marker::PhantomData;
 use derive_where::derive_where;
 
@@ -282,6 +285,12 @@ pub fn prepare_with_hooks<T: EvmTypes, H: TxHandlerHooks<T>>(
     if host.feature(EvmFeatures::NONCE_CHECK)
         && let Some(keys) = tx.nonce_keys.as_deref().filter(|keys| !keys.is_empty())
     {
+        // Keyed nonces live in the storage of the nonce manager.
+        // A chain whose manager lacks its canonical code cannot hold them.
+        // Such a transaction is invalid.
+        if host.state.account(&NONCE_MANAGER)?.code_hash() != keccak256(NONCE_MANAGER_CODE) {
+            return Err(invalid(FrameTransactionError::NonceManagerMissing));
+        }
         for key in keys {
             if host.state.storage(&NONCE_MANAGER)?.into_slot(nonce_slot(tx.sender, *key))?.current()
                 != U256::from(if tx.nonce == u64::MAX { 0 } else { tx.nonce })

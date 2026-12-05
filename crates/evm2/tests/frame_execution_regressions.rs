@@ -5,7 +5,7 @@ mod common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::{
     eip8141::{Frame, FrameMode, FrameReceipt, FrameStatus},
-    eip8250::{NONCE_MANAGER, nonce_calldata, nonce_slot},
+    eip8250::{NONCE_MANAGER, NONCE_MANAGER_CODE, nonce_calldata, nonce_slot},
 };
 use alloy_primitives::{Address, B256, Bytes, Log, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame};
@@ -94,7 +94,11 @@ fn prestate(case: &Case) -> BTreeMap<Address, Account> {
         .collect::<BTreeMap<_, _>>();
     accounts.insert(
         NONCE_MANAGER,
-        Account { nonce: 1, code_hash: alloy_primitives::KECCAK256_EMPTY, ..Default::default() },
+        Account {
+            nonce: 1,
+            code_hash: alloy_primitives::keccak256(NONCE_MANAGER_CODE),
+            ..Default::default()
+        },
     );
     for &(address, key, value) in &case.storage {
         accounts.get_mut(&address).unwrap().storage.insert(key, value);

@@ -3,7 +3,7 @@
 use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     eip8141::{Frame, FrameLimits, FrameMode},
-    eip8250::NONCE_MANAGER,
+    eip8250::{NONCE_MANAGER, NONCE_MANAGER_CODE},
     eip8272::{
         RECENT_ROOT_ADDRESS, RECENT_ROOT_CODE, RECENT_ROOT_ENTRY_DOMAIN, RECENT_ROOT_STORAGE_DOMAIN,
     },
@@ -70,7 +70,12 @@ pub(crate) fn database_with_nonce_manager<'a>(
     accounts: impl IntoIterator<Item = (Address, &'a [u8])>,
 ) -> InMemoryDB {
     let mut db = database(accounts);
-    db.insert_account_info(&NONCE_MANAGER, AccountInfo::default().with_nonce(1));
+    db.insert_account_info(
+        &NONCE_MANAGER,
+        AccountInfo::default()
+            .with_nonce(1)
+            .with_code(Bytecode::new_legacy(Bytes::from_static(&NONCE_MANAGER_CODE))),
+    );
     db
 }
 

@@ -23,6 +23,9 @@ pub enum FrameTransactionError {
     /// EIP-8250 nonce sequence mismatch.
     #[error("EIP-8250 nonce sequence mismatch")]
     NonceSequenceMismatch,
+    /// EIP-8250 nonce manager lacks its canonical code.
+    #[error("EIP-8250 nonce manager missing")]
+    NonceManagerMissing,
     /// EIP-8141 validation prefix is outside frame bounds.
     #[error("EIP-8141 validation prefix is outside frame bounds")]
     PrefixOutOfBounds,

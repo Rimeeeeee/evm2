@@ -14,8 +14,6 @@ use alloy_primitives::{Address, B256, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, recovered, set_version, stored};
 use evm2::{
     BaseEvmTypes, Evm, EvmFeatures, SpecId,
-    bytecode::Bytecode,
-    evm::AccountInfo,
     interpreter::InstrStop,
     registry::{FrameTransactionError, HandlerError},
     version::GasId,
@@ -289,26 +287,16 @@ fn a_nested_external_callee_cannot_approve_the_top_level_targets_scope() {
 #[test]
 fn protocol_nonce_reads_and_writes_do_not_warm_ordinary_evm_accesses() {
     let key = U256::MAX;
-    let mut manager = vec![0x7f];
-    manager.extend_from_slice(&nonce_slot(SENDER, key).to_be_bytes::<32>());
-    manager.extend_from_slice(&[0x54, 0x50, 0x00]); // SLOAD; POP; STOP.
+    // The fixture's manager holds the canonical code, which reverts at once (two PUSH1, then REVERT).
     let mut evm = evm(APPROVE_BOTH, &[]);
-    evm.overlay_db_mut().insert_account_info(
-        &NONCE_MANAGER,
-        AccountInfo::default().with_nonce(1).with_code(Bytecode::new_legacy(manager.into())),
-    );
     let tx = recovered(payload(
-        vec![
-            frame(FrameMode::Verify, SENDER, 3),
-            frame(FrameMode::Default, NONCE_MANAGER, 0),
-            frame(FrameMode::Default, NONCE_MANAGER, 0),
-        ],
+        vec![frame(FrameMode::Verify, SENDER, 3), frame(FrameMode::Default, NONCE_MANAGER, 0)],
         vec![key],
     ));
     let result = evm.transact(&tx).unwrap().commit();
     let outcome = result.frame.unwrap();
-    assert_eq!(outcome.receipts[1].gas_used.execution, 3_000 + 3 + 2_100 + 2);
-    assert_eq!(outcome.receipts[2].gas_used.execution, 100 + 3 + 100 + 2);
+    // The ordinary call after the protocol read and write still pays the cold account access.
+    assert_eq!(outcome.receipts[1].gas_used.execution, 3_000 + 3 + 3);
     assert_eq!(nonce(&mut evm, key), U256::from(1));
 }
 
