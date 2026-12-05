@@ -942,6 +942,39 @@ mod nonces {
     }
 
     #[test]
+    fn keyed_nonces_require_the_canonical_nonce_manager() {
+        // Each manager breaks the EIP-8250 activation requirement in one way:
+        //
+        //     absent     : no account at the manager address
+        //     codeless   : an account with a balance but no code
+        //     other code : an account whose code is not the canonical code
+        let managers = [
+            None,
+            Some(AccountInfo::default().with_balance(U256::from(1))),
+            Some(
+                AccountInfo::default()
+                    .with_nonce(1)
+                    .with_code(Bytecode::new_legacy(Bytes::from_static(&[0x00]))),
+            ),
+        ];
+        for manager in managers {
+            let mut db = common::database([(BODY, &[][..])]);
+            db.insert_account_info(&SENDER, common::account(APPROVE_BOTH));
+            if let Some(info) = manager {
+                db.insert_account_info(&NONCE_MANAGER, info);
+            }
+            let mut evm = common::evm(db);
+
+            // Key 1 at sequence 0 reads as unused, so only the manager's code can reject it.
+            common::assert_validation_error(
+                &mut evm,
+                &approval(vec![U256::from(1)], 0),
+                HandlerError::InvalidFrameTransaction(FrameTransactionError::NonceManagerMissing),
+            );
+        }
+    }
+
+    #[test]
     fn empty_keys_select_account_nonce_while_zero_is_an_ordinary_storage_key() {
         for inspected in [false, true] {
             let mut legacy = evm(APPROVE_BOTH, &[], 5, inspected);
