@@ -133,7 +133,7 @@ use crate::{
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec, vec::Vec};
 use alloy_consensus::transaction::Recovered;
 use alloy_eips::eip2718::Typed2718;
-use alloy_primitives::{Address, B256, Bytes, Log};
+use alloy_primitives::{Address, B256, Bytes, Log, map::AddressSet};
 use core::ptr::NonNull;
 #[cfg(feature = "async")]
 use core::{any::TypeId, future::Future};
@@ -276,6 +276,12 @@ pub struct Evm<'a, T: EvmTypesHost> {
     #[derive_where(skip)]
     send_types: Option<ErasedTypeIds>,
     pub(crate) frame_tx: Option<frame::FrameTransactionRuntime>,
+    /// Accounts created by the earlier system calls at the current block access index.
+    ///
+    /// EIP-8298 counts them as created in the current transaction in each of those calls.
+    system_call_creates: AddressSet,
+    /// Whether the running transaction is a system call.
+    in_system_call: bool,
 }
 
 impl<'a, T: EvmTypes> Evm<'a, T> {
@@ -404,6 +410,8 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             #[cfg(feature = "async")]
             send_types: None,
             frame_tx: None,
+            system_call_creates: AddressSet::default(),
+            in_system_call: false,
         }
     }
 
@@ -2433,6 +2441,11 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
             let mut account = self.state.account(source)?;
             account.warm();
             if !account.exists() || account.is_empty_code_hash() || account.is_created() {
+                return Ok(false);
+            }
+            // The system calls at one block access index count as one transaction.
+            // An account an earlier one created is created in this one too.
+            if self.in_system_call && self.system_call_creates.contains(source) {
                 return Ok(false);
             }
             let code = account.load_code()?;
