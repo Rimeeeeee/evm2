@@ -147,7 +147,31 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     /// This is the handler-level counterpart to [`Self::system_call`]. It allows a transaction
     /// registry handler to execute system-call semantics and return the outcome to the outer
     /// transaction lifecycle for finalization.
+    ///
+    /// For EIP-8298 it sees the accounts that earlier system calls created since the last clear.
+    /// It adds its own creations to them.
     pub fn execute_system_call(&mut self, tx: SystemTx) -> HandlerResult<TxResult<T>> {
+        // Mark the transaction as a system call while it runs, whatever way it ends.
+        self.in_system_call = true;
+        let result = self.execute_system_call_frame(tx);
+        self.in_system_call = false;
+        // The overlay still holds this call's accounts: record the ones it created.
+        let Self { state, system_call_creates, .. } = self;
+        system_call_creates.extend(state.created_accounts().copied());
+        result
+    }
+
+    /// Forgets the accounts created by earlier system calls.
+    ///
+    /// EIP-8298 treats the system calls at one block access index as one transaction.
+    /// Call this before the first system call at each index.
+    #[inline]
+    pub fn clear_system_call_creates(&mut self) {
+        self.system_call_creates.clear();
+    }
+
+    /// Runs the top-level call of a system transaction.
+    fn execute_system_call_frame(&mut self, tx: SystemTx) -> HandlerResult<TxResult<T>> {
         let SystemTx { caller, system_contract_address, data, gas_limit, .. } = tx;
         self.state.prewarm(&system_contract_address);
         self.tx_env = TxEnvExt {
@@ -262,8 +286,69 @@ mod tests {
         registry::{HandlerError, TxRegistry},
         utils::address_to_word,
     };
+    use alloc::vec;
+    use alloy_primitives::{KECCAK256_EMPTY, keccak256};
 
     type TestEvm = Evm<'static, BaseEvmTypes>;
+
+    #[test]
+    fn system_call_rejects_setcodefrom_source_created_by_earlier_system_call() {
+        // EIP-8298 treats the system calls at one block access index as one transaction.
+        // An account created by one of them counts as created in each of them.
+        //
+        // Fixture state:
+        //
+        //     factory : CREATE2 deploys a one-byte STOP contract at a fixed address
+        //     adopter : SETCODEFROM(that address), then stores the pushed result in slot 0
+        let factory = Address::repeat_byte(0x41);
+        let adopter = Address::repeat_byte(0x42);
+        // Initcode returning one zero byte of memory, so the runtime code is a single STOP.
+        let initcode = [op::PUSH1, 1, op::PUSH1, 0, op::RETURN];
+        let created = factory.create2([0; 32], keccak256(initcode));
+        // The initcode sits right-aligned in the first memory word, at offset 32 - 5 = 27.
+        let mut factory_code = vec![op::PUSH5];
+        factory_code.extend_from_slice(&initcode);
+        factory_code.extend_from_slice(&[op::PUSH1, 0, op::MSTORE]);
+        // CREATE2(value 0, offset 27, size 5, salt 0), pushed salt first.
+        factory_code.extend_from_slice(&[op::PUSH1, 0, op::PUSH1, 5, op::PUSH1, 27, op::PUSH1, 0]);
+        factory_code.extend_from_slice(&[op::CREATE2, op::POP, op::STOP]);
+        let mut adopter_code = vec![op::PUSH20];
+        adopter_code.extend_from_slice(created.as_slice());
+        adopter_code.extend_from_slice(&[op::SETCODEFROM, op::PUSH1, 0, op::SSTORE, op::STOP]);
+
+        // Two system calls, with or without a new index between them:
+        //
+        //     same index : [create source, adopt source] -> source counts as created -> push 0
+        //     next index : [create source] | [adopt source] -> source is deployed code -> push 1
+        for same_index in [true, false] {
+            let mut database = InMemoryDB::default();
+            for (address, code) in [(factory, &factory_code), (adopter, &adopter_code)] {
+                let code = Bytecode::new_legacy(Bytes::copy_from_slice(code));
+                database.insert_account_info(&address, AccountInfo::default().with_code(code));
+            }
+            let mut evm = TestEvm::new(
+                SpecId::BOGOTA,
+                BlockEnvExt::default(),
+                TxRegistry::new(),
+                database,
+                Precompiles::base(SpecId::BOGOTA),
+            );
+
+            let create = evm.system_call(SystemTx::new(factory, Bytes::new())).unwrap().commit();
+            if !same_index {
+                // The first system call at the next index forgets the earlier creations.
+                evm.clear_system_call_creates();
+            }
+            let adopt = evm.system_call(SystemTx::new(adopter, Bytes::new())).unwrap().commit();
+
+            assert!(create.is_success() && adopt.is_success());
+            // The source exists as deployed code in both cases.
+            assert_ne!(evm.state.account(&created).unwrap().code_hash(), KECCAK256_EMPTY);
+            // Slot 0 holds what SETCODEFROM pushed.
+            let pushed = evm.state.storage_slot_untracked(&adopter, &U256::ZERO).unwrap();
+            assert_eq!(pushed, U256::from(!same_index), "same index: {same_index}");
+        }
+    }
 
     #[test]
     fn system_call_uses_system_sender_without_fee_accounting() {

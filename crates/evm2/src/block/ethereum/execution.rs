@@ -294,6 +294,8 @@ pub fn pre_execution_system_call_state_changes<T: EvmTypes>(
     context: BlockExecutionContext<'_>,
 ) -> Result<(), BlockExecutionError> {
     let system_calls = context.system_calls;
+    // These calls share block access index 0, and no earlier call does.
+    evm.clear_system_call_creates();
 
     if spec_id.enables(SpecId::CANCUN) {
         let parent_beacon_block_root = system_calls
@@ -415,6 +417,8 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
     if !spec_id.enables(SpecId::PRAGUE) {
         return Ok(());
     }
+    // These calls share the last block access index, and no earlier call does.
+    evm.clear_system_call_creates();
 
     let withdrawal_requests = execute_system_call(
         evm,
