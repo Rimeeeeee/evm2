@@ -602,6 +602,12 @@ impl<'a> State<'a> {
         self.transient_storage.clear();
     }
 
+    /// Returns the accounts created in the current transaction.
+    pub(crate) fn created_accounts(&self) -> impl Iterator<Item = &Address> {
+        // Creation survives selfdestruct, so a created then destroyed account is listed too.
+        self.accounts.iter().filter(|(_, account)| account.is_created()).map(|(address, _)| address)
+    }
+
     /// Returns the adoption recorded for an account without exposing it as deployed code.
     pub(crate) fn pending_code(&self, address: &Address) -> Option<&PendingCode> {
         self.pending_code.get(address)
