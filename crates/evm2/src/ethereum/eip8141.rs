@@ -728,6 +728,9 @@ fn verify_native_proofs<T: EvmTypes>(
         if !alloy_eips::eip8141::is_protocol_verifier(target) {
             continue;
         }
+        if host.precompiles().contains(&target) {
+            return Err(invalid(FrameTransactionError::ProofFrameFailed));
+        }
         let mut gas = GasTracker::new_isolated(frame.limits.execution, 0);
         gas.spend(host.version().gas_params.get(GasId::WarmStorageReadCost))
             .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;

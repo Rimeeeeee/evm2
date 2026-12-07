@@ -24,7 +24,7 @@ pub use opcode_config::{OpcodeChange, OpcodeConfig, OpcodeView};
 /// The name is a bit misleading: this is a catch-all runtime configuration object. It stores fork
 /// configuration such as active EVM features, and also stores regular runtime configuration values
 /// such as chain ID, memory limits, code size limits, gas caps, and gas parameters.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
     /// Dynamic gas parameter table.
     // Gas params are data on the active version so changes automatically affect every

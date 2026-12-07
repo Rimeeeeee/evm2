@@ -247,6 +247,14 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
         prefix.execution_gas,
         receipts.iter().map(|receipt| receipt.gas_used.execution).sum::<u64>()
     );
+
+    let mut precompiles = Precompiles::base(SpecId::BOGOTA);
+    let identity = precompiles.as_map().get(&Address::with_last_byte(4)).unwrap();
+    precompiles.as_map_mut().insert(identity.with_address(LEANSPHINCS_VERIFIER));
+    evm.set_precompiles(precompiles);
+    let expected = HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed);
+    assert_eq!(evm.validate_frame_prefix(&tx, 2).unwrap_err(), expected);
+    assert_eq!(evm.transact(&tx).unwrap_err(), expected);
 }
 
 #[test]
