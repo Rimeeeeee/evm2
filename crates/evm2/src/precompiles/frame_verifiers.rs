@@ -95,3 +95,13 @@ pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
         );
     outcome(valid, gas)
 }
+
+/// Evaluates a reserved protocol verifier, without looking up account state.
+pub(crate) fn verify(address: Address, input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
+    match address {
+        alloy_eips::eip8141::SECP256K1_VERIFIER => secp256k1(input, gas),
+        alloy_eips::eip8141::P256_VERIFIER => p256(input, gas),
+        alloy_eips::eip8141::LEANSPHINCS_VERIFIER => leansphincs(input, gas),
+        _ => Err(PrecompileHalt::InvalidFrameProof.into()),
+    }
+}

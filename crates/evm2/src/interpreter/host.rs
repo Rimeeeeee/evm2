@@ -206,8 +206,8 @@ pub trait Host<T: EvmTypesHost> {
         None
     }
 
-    /// Reads the key, verifier, or encoded message of a proof frame.
-    fn frame_proof_param(&self, _index: Word, _param: Word) -> Option<Word> {
+    /// Tests a resolved claim in the current frame transaction; returns `None` outside one.
+    fn frame_has_claim(&self, _verifier: Word, _key: Word, _msg: Word) -> Option<Word> {
         None
     }
 

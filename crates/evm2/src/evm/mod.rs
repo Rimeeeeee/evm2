@@ -1955,6 +1955,15 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             }
             self.log_eip7708_transfer(&message.caller, &message.destination, &message.value);
         }
+        if self.feature(EvmFeatures::EIP8141)
+            && alloy_eips::eip8141::is_protocol_verifier(message.call_target)
+        {
+            return Ok(Self::error_message_result(
+                InstrStop::PrecompileError,
+                message.gas_limit,
+                message.reservoir,
+            ));
+        }
         if self.contains_precompile(message) {
             return self.execute_call_precompile(checkpoint, message);
         }
@@ -2350,8 +2359,8 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         self.frame_tx.as_ref()?.param(index, param)
     }
 
-    fn frame_proof_param(&self, index: Word, param: Word) -> Option<Word> {
-        self.frame_tx.as_ref()?.proof_param(index, param)
+    fn frame_has_claim(&self, verifier: Word, key: Word, msg: Word) -> Option<Word> {
+        Some(self.frame_tx.as_ref()?.has_claim(verifier, key, msg))
     }
 
     fn is_assert_frame(&self) -> bool {

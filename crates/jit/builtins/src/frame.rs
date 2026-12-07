@@ -63,14 +63,14 @@ pub unsafe fn __revmc_builtin_frameparam<T: EvmTypesHost>(
 }
 
 #[inline]
-pub unsafe fn __revmc_builtin_proofparam<T: EvmTypesHost>(
+pub unsafe fn __revmc_builtin_hasclaim<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
-    sp: &mut [EvmWord; 2],
+    sp: &mut [EvmWord; 3],
 ) -> BuiltinResult {
-    let rev![index, param] = sp;
-    *param = ecx
+    let rev![verifier, key, msg] = sp;
+    *msg = ecx
         .host()
-        .frame_proof_param(index.to_u256(), param.to_u256())
+        .frame_has_claim(verifier.to_u256(), key.to_u256(), msg.to_u256())
         .ok_or(InstrStop::OpcodeNotFound)?
         .into();
     Ok(())

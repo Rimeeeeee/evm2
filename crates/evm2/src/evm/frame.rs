@@ -18,7 +18,10 @@ use alloy_eips::{
     eip8141::{FrameMode, FrameStatus},
     eip8250::{NONCE_MANAGER, nonce_keys_hash, nonce_slot},
 };
-use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, map::HashMap};
+use alloy_primitives::{
+    Address, B256, Bytes, KECCAK256_EMPTY, U256,
+    map::{HashMap, HashSet},
+};
 
 #[cfg(feature = "async")]
 use super::{SendEvmRef, r#async};
@@ -60,8 +63,8 @@ pub(crate) struct FrameTransactionRuntime {
     diff: Option<FrameDiff>,
     /// Canonical nonce-key digest, computed once for the immutable transaction payload.
     nonce_keys_hash: Option<B256>,
-    /// Leading proof count, cached so TXPARAM has constant-time queries.
-    proof_count: usize,
+    /// Resolved claims, indexed once so HASCLAIM has constant-time queries.
+    claims: HashSet<(U256, U256, U256)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,8 +94,20 @@ impl FrameTransactionRuntime {
         legacy_nonce: u64,
     ) -> Self {
         let frame_count = payload.frames.len();
-        let proof_count =
-            payload.frames.iter().take_while(|frame| frame.mode == FrameMode::Proof).count();
+        let claims = payload
+            .frames
+            .iter()
+            .take_while(|frame| frame.mode == FrameMode::Proof)
+            .filter_map(|frame| {
+                frame.proof().map(|claim| {
+                    (
+                        U256::from_be_bytes(frame.resolved_target(payload.sender).into_word().0),
+                        U256::from_be_bytes(claim.key.0),
+                        U256::from_be_bytes(claim.resolved_message(signature_hash).0),
+                    )
+                })
+            })
+            .collect();
         let nonce_keys_hash = payload.nonce_keys.as_deref().map(nonce_keys_hash);
         Self {
             resolved_target: payload.sender,
@@ -110,7 +125,7 @@ impl FrameTransactionRuntime {
             state_gas: FrameStateGas::default(),
             diff: None,
             nonce_keys_hash,
-            proof_count,
+            claims,
         }
     }
 
@@ -126,12 +141,11 @@ impl FrameTransactionRuntime {
             8 => U256::from_be_bytes(self.signature_hash.0),
             9 => U256::from(tx.frames.len()),
             10 => U256::from(self.current_frame_index),
-            11 => U256::from(self.proof_count),
-            12 => U256::from(state_left),
-            13 if tx.nonce_keys.is_some() => U256::from(self.legacy_nonce),
-            14 => U256::from(tx.nonce_keys.as_ref()?.len()),
-            15 => U256::from_be_bytes(self.nonce_keys_hash?.0),
-            16 => tx.nonce_keys.as_ref()?.first().copied().unwrap_or_default(),
+            11 => U256::from(state_left),
+            12 if tx.nonce_keys.is_some() => U256::from(self.legacy_nonce),
+            13 => U256::from(tx.nonce_keys.as_ref()?.len()),
+            14 => U256::from_be_bytes(self.nonce_keys_hash?.0),
+            15 => tx.nonce_keys.as_ref()?.first().copied().unwrap_or_default(),
             _ => return None,
         })
     }
@@ -160,15 +174,8 @@ impl FrameTransactionRuntime {
         })
     }
 
-    pub(super) fn proof_param(&self, index: U256, param: U256) -> Option<U256> {
-        let frame = self.payload.frames.get(usize::try_from(index).ok()?)?;
-        let claim = frame.proof()?;
-        Some(match u8::try_from(param).ok()? {
-            0 => U256::from_be_bytes(claim.key.0),
-            1 => U256::from_be_slice(frame.resolved_target(self.payload.sender).as_slice()),
-            2 => U256::from_be_bytes(claim.msg.0),
-            _ => return None,
-        })
+    pub(super) fn has_claim(&self, verifier: U256, key: U256, msg: U256) -> U256 {
+        U256::from(self.claims.contains(&(verifier, key, msg)))
     }
 
     pub(super) fn is_proof(&self) -> bool {
@@ -290,11 +297,7 @@ impl FrameTransactionRuntime {
     pub(super) fn data(&self, index: U256) -> Option<Bytes> {
         let current = self.payload.frames.get(self.current_frame_index)?;
         let frame = self.payload.frames.get(usize::try_from(index).ok()?)?;
-        if current.mode == FrameMode::Proof
-            || (frame.mode == FrameMode::Proof
-                && !(current.mode == FrameMode::Verify
-                    && frame.flags & alloy_eips::eip8141::PROOF_READ_FLAG != 0))
-        {
+        if current.mode == FrameMode::Proof || frame.mode == FrameMode::Proof {
             return None;
         }
         Some(frame.data.clone())
@@ -480,21 +483,20 @@ impl<T: EvmTypes> Evm<'_, T> {
         if message.depth != self.initial_call_depth()
             || rt.payload.frames[rt.current_frame_index].mode != FrameMode::Verify
             || self.precompiles().contains(&message.call_target)
+            || alloy_eips::eip8141::is_protocol_verifier(message.call_target)
             || self.state.account(&message.destination)?.code_hash() != KECCAK256_EMPTY
         {
             return Ok(None);
         }
         let f = &rt.payload.frames[rt.current_frame_index];
         let scope = f.flags & 3;
-        let index = f.data.first().copied().map(usize::from);
         let valid = scope != 0
-            && f.data.len() == 1
-            && index.and_then(|index| rt.payload.frames.get(index)).is_some_and(|frame| {
-                frame.resolved_target(rt.payload.sender) == alloy_eips::eip8141::SECP256K1_VERIFIER
-                    && frame.proof().is_some_and(|claim| {
-                        claim.key == message.destination.into_word() && claim.msg.is_zero()
-                    })
-            });
+            && f.data.is_empty()
+            && rt.has_claim(
+                U256::from_be_bytes(alloy_eips::eip8141::SECP256K1_VERIFIER.into_word().0),
+                U256::from_be_bytes(message.destination.into_word().0),
+                U256::from_be_bytes(rt.signature_hash.0),
+            ) == U256::ONE;
         let mut gas = GasTracker::new_isolated(message.gas_limit, message.reservoir);
         let stop = if valid {
             match self.apply_frame_approval(message.destination, U256::from(scope), gas.reservoir())
@@ -651,38 +653,36 @@ mod tests {
     use alloy_primitives::{Log, LogData, b256, keccak256};
 
     #[test]
-    fn proof_metadata_uses_frame_indices_and_preserves_encoded_zero_message() {
-        let mut data = B256::repeat_byte(1).to_vec();
+    fn claims_match_full_words_and_resolve_the_encoded_zero_message() {
+        let key = B256::repeat_byte(1);
+        let hash = B256::repeat_byte(2);
+        let verifier = alloy_eips::eip8141::SECP256K1_VERIFIER;
+        let mut data = key.to_vec();
         data.extend_from_slice(&[0; 32]);
+        let proof = Frame {
+            mode: FrameMode::Proof,
+            target: verifier.into(),
+            data: data.into(),
+            ..Default::default()
+        };
         let runtime = FrameTransactionRuntime::new(
             Arc::new(TxEip8141 {
-                frames: alloc::vec![
-                    Frame {
-                        mode: FrameMode::Proof,
-                        target: alloy_eips::eip8141::SECP256K1_VERIFIER.into(),
-                        data: data.into(),
-                        ..Default::default()
-                    },
-                    Frame::default()
-                ],
+                frames: alloc::vec![proof.clone(), proof, Frame::default()],
                 ..Default::default()
             }),
-            B256::repeat_byte(2),
+            hash,
             U256::ZERO,
             0,
         );
-        assert_eq!(runtime.tx_param(U256::from(11), 0), Some(U256::ONE));
-        assert_eq!(
-            runtime.proof_param(U256::ZERO, U256::ZERO),
-            Some(U256::from_be_bytes(B256::repeat_byte(1).0))
-        );
-        assert_eq!(
-            runtime.proof_param(U256::ZERO, U256::ONE),
-            Some(U256::from_be_slice(alloy_eips::eip8141::SECP256K1_VERIFIER.as_slice()))
-        );
-        assert_eq!(runtime.proof_param(U256::ZERO, U256::from(2)), Some(U256::ZERO));
-        assert_eq!(runtime.proof_param(U256::ZERO, U256::from(3)), None);
-        assert_eq!(runtime.proof_param(U256::ONE, U256::ZERO), None);
+        let verifier = U256::from_be_bytes(verifier.into_word().0);
+        let key = U256::from_be_bytes(key.0);
+        let hash = U256::from_be_bytes(hash.0);
+        assert_eq!(runtime.claims.len(), 1);
+        assert_eq!(runtime.has_claim(verifier, key, hash), U256::ONE);
+        assert_eq!(runtime.has_claim(verifier, key, U256::ZERO), U256::ZERO);
+        assert_eq!(runtime.has_claim(verifier | (U256::ONE << 160), key, hash), U256::ZERO);
+        assert_eq!(runtime.has_claim(verifier, key + U256::ONE, hash), U256::ZERO);
+        assert_eq!(runtime.tx_param(U256::from(11), 77), Some(U256::from(77)));
     }
 
     #[test]
@@ -732,15 +732,15 @@ mod tests {
             assert_eq!(runtime.nonce_keys_hash, expected);
             for _ in 0..32 {
                 assert_eq!(
-                    runtime.tx_param(U256::from(15), 0),
+                    runtime.tx_param(U256::from(14), 0),
                     expected.map(|hash| U256::from_be_bytes(hash.0))
                 );
                 assert_eq!(
-                    runtime.tx_param(U256::from(14), 0),
+                    runtime.tx_param(U256::from(13), 0),
                     keys.as_ref().map(|keys| U256::from(keys.len()))
                 );
                 assert_eq!(
-                    runtime.tx_param(U256::from(16), 0),
+                    runtime.tx_param(U256::from(15), 0),
                     keys.as_ref().map(|keys| keys.first().copied().unwrap_or_default())
                 );
             }

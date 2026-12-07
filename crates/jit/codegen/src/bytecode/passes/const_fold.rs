@@ -432,7 +432,7 @@ fn try_range_fold(
         | op::FRAMEDATALOAD
         | op::FRAMEDATACOPY
         | op::FRAMEPARAM
-        | op::PROOFPARAM
+        | op::HASCLAIM
         | op::TXTRACE
         | op::EVENTDATACOPY
         | op::DUPN

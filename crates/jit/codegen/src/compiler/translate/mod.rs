@@ -1261,9 +1261,9 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
                 let sp = self.sp_after_inputs();
                 self.call_fallible_builtin(Builtin::FrameParam, &[self.ecx, sp]);
             }
-            op::PROOFPARAM => {
+            op::HASCLAIM => {
                 let sp = self.sp_after_inputs();
-                self.call_fallible_builtin(Builtin::ProofParam, &[self.ecx, sp]);
+                self.call_fallible_builtin(Builtin::HasClaim, &[self.ecx, sp]);
             }
             op::TXTRACE => {
                 let sp = self.sp_after_inputs();

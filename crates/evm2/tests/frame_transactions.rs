@@ -225,12 +225,11 @@ fn keyed_nonce_updates_protocol_storage_without_bumping_account_nonce() {
 }
 
 #[test]
-fn empty_account_verification_uses_the_selected_canonical_secp256k1_proof() {
+fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     let key = SigningKey::from_slice(&[7; 32]).unwrap();
     let public = key.verifying_key().to_sec1_point(false);
     let sender = Address::from_raw_public_key(&public.as_bytes()[1..]);
-    let mut verify = frame(FrameMode::Verify, sender);
-    verify.data = Bytes::from_static(&[0]);
+    let verify = frame(FrameMode::Verify, sender);
     let mut tx = payload(vec![
         common::proof(
             alloy_eips::eip8141::SECP256K1_VERIFIER,

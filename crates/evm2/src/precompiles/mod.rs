@@ -299,14 +299,6 @@ fn base_precompiles<T: EvmTypesHost>(spec: SpecId) -> PrecompileMap<T> {
         precompiles.extend([MODEXP_OSAKA(), P256VERIFY_OSAKA()]);
     }
 
-    if spec.enables(SpecId::BOGOTA) {
-        precompiles.extend([
-            FRAME_SECP256K1_VERIFIER(),
-            FRAME_P256_VERIFIER(),
-            FRAME_LEANSPHINCS_VERIFIER(),
-        ]);
-    }
-
     precompiles.shrink_to_fit();
 
     precompiles

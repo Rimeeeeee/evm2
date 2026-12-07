@@ -13,7 +13,7 @@ use crate::{
     interpreter::{
         GasTracker, Host, InstrStop, Message, MessageExt, MessageKind, MessageResultExt,
     },
-    precompiles::{PrecompileId, frame_verifiers},
+    precompiles::frame_verifiers,
     registry::{FrameTransactionError, HandlerError, HandlerResult, TxHandler, TxRequest},
     version::GasId,
 };
@@ -720,20 +720,14 @@ fn verify_native_proofs<T: EvmTypes>(
     if tx.frames.first().is_none_or(|frame| frame.mode != FrameMode::Proof) {
         return Ok(0);
     }
-    let ids = host.precompiles().precompile_ids();
     let mut verified = 0u64;
     for (index, frame) in
         tx.frames.iter().take_while(|frame| frame.mode == FrameMode::Proof).enumerate()
     {
         let target = frame.resolved_target(tx.sender);
-        let run = match ids.iter().find(|(address, _)| *address == target).map(|(_, id)| id) {
-            Some(PrecompileId::FrameSecp256k1) => {
-                frame_verifiers::secp256k1 as fn(&[u8], &mut GasTracker) -> _
-            }
-            Some(PrecompileId::FrameP256) => frame_verifiers::p256,
-            Some(PrecompileId::FrameLeanSphincs) => frame_verifiers::leansphincs,
-            _ => continue,
-        };
+        if !alloy_eips::eip8141::is_protocol_verifier(target) {
+            continue;
+        }
         let mut gas = GasTracker::new_isolated(frame.limits.execution, 0);
         gas.spend(host.version().gas_params.get(GasId::WarmStorageReadCost))
             .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
@@ -743,7 +737,8 @@ fn verify_native_proofs<T: EvmTypes>(
         }
         let mut input = frame.data.to_vec();
         input[32..64].copy_from_slice(claim.resolved_message(hash).as_slice());
-        run(&input, &mut gas).map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
+        frame_verifiers::verify(target, &input, &mut gas)
+            .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
         verified |= 1u64 << index;
     }
     Ok(verified)
@@ -771,25 +766,52 @@ fn execute_frame<T: EvmTypes>(
         let warm = host.version().gas_params.get(GasId::WarmStorageReadCost);
         let cold = host.version().gas_params.cold_account_additional_cost();
         let precompile = host.precompiles().contains(&target);
-        let proof_cold = frame.mode == FrameMode::Proof && !precompile;
+        let native = alloy_eips::eip8141::is_protocol_verifier(target);
+        if frame.mode == FrameMode::Proof && precompile {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
+        if frame.mode == FrameMode::Proof && native {
+            gas.spend(warm)?;
+            let claim = frame.proof().ok_or(InstrStop::OpcodeNotFound)?;
+            if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
+                let cost = match target {
+                    alloy_eips::eip8141::SECP256K1_VERIFIER => frame_verifiers::SECP256K1_GAS,
+                    alloy_eips::eip8141::P256_VERIFIER => frame_verifiers::P256_GAS,
+                    _ => frame_verifiers::LEANSPHINCS_GAS,
+                };
+                gas.spend(cost)?;
+            } else {
+                let mut input = frame.data.to_vec();
+                input[32..64].copy_from_slice(
+                    claim
+                        .resolved_message(host.frame_tx.as_ref().unwrap().signature_hash)
+                        .as_slice(),
+                );
+                frame_verifiers::verify(target, &input, &mut gas)
+                    .map_err(|_| InstrStop::PrecompileError)?;
+            }
+            return Ok(MessageResultExt {
+                stop: InstrStop::Return,
+                gas,
+                output: Bytes::copy_from_slice(&U256::ONE.to_be_bytes::<32>()),
+                ..Default::default()
+            });
+        }
+        let proof_cold = frame.mode == FrameMode::Proof;
         gas.spend(warm)?;
         // A proof contract verifier is always cold, even if it is the sender. Charge before
         // reading its state. Native proof verifiers need no account lookup at all.
         if proof_cold {
             gas.spend(cold)?;
         }
-        let load = if frame.mode == FrameMode::Proof && precompile {
-            None
-        } else {
-            Some(host.load_account(&target, false, !proof_cold && gas.remaining() < cold)?)
-        };
-        if !proof_cold && load.as_ref().is_some_and(|load| load.is_cold) {
+        let load = host.load_account(&target, false, !proof_cold && gas.remaining() < cold)?;
+        if !proof_cold && load.is_cold {
             gas.spend(cold)?;
         }
         if !frame.value.is_zero() && host.state.account(&tx.sender)?.balance() < frame.value {
             return Err(InstrStop::OutOfFunds.into());
         }
-        if !frame.value.is_zero() && load.as_ref().is_some_and(|load| load.is_empty) {
+        if !frame.value.is_zero() && load.is_empty {
             gas.spend_state(host.version().gas_params.new_account_state_gas())?;
         }
         let mut code = if precompile {
@@ -803,14 +825,6 @@ fn execute_frame<T: EvmTypes>(
         {
             return Err(InstrStop::OpcodeNotFound.into());
         }
-        // EIP-8151 makes this legacy precompile stateful. Fail closed in the pure context
-        // until the combined specification defines its interaction; the new verifier is pure.
-        if frame.mode == FrameMode::Proof
-            && host.feature(EvmFeatures::EIP8151)
-            && target == Address::with_last_byte(1)
-        {
-            return Err(InstrStop::OpcodeNotFound.into());
-        }
         let mut code_address = target;
         if !precompile
             && host.feature(EvmFeatures::EIP7702)
@@ -821,29 +835,12 @@ fn execute_frame<T: EvmTypes>(
             if load.is_cold {
                 gas.spend(cold)?;
             }
-            code = load.code;
-            code_address = delegate;
-        }
-        if frame.mode == FrameMode::Proof
-            && host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS)
-            && frame.proof().is_some_and(|claim| claim.proof.is_empty())
-        {
-            let cost = match target {
-                alloy_eips::eip8141::SECP256K1_VERIFIER => {
-                    Some(crate::precompiles::frame_verifiers::SECP256K1_GAS)
-                }
-                alloy_eips::eip8141::P256_VERIFIER => {
-                    Some(crate::precompiles::frame_verifiers::P256_GAS)
-                }
-                alloy_eips::eip8141::LEANSPHINCS_VERIFIER => {
-                    Some(crate::precompiles::frame_verifiers::LEANSPHINCS_GAS)
-                }
-                _ => None,
+            code = if alloy_eips::eip8141::is_protocol_verifier(delegate) {
+                Bytecode::default()
+            } else {
+                load.code
             };
-            if let Some(cost) = cost {
-                gas.spend(cost)?;
-                return Ok(MessageResultExt { stop: InstrStop::Return, gas, ..Default::default() });
-            }
+            code_address = delegate;
         }
         let mut message = MessageExt {
             kind: if matches!(frame.mode, FrameMode::Verify | FrameMode::Assert | FrameMode::Proof)

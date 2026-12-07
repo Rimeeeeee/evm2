@@ -974,7 +974,7 @@ evm_versions! {
             FRAMEDATALOAD: VERYLOW,
             FRAMEDATACOPY: VERYLOW,
             FRAMEPARAM: BASE,
-            PROOFPARAM: BASE,
+            HASCLAIM: VERYLOW,
             TXTRACE: WARM_STORAGE_READ_COST,
             EVENTDATACOPY: VERYLOW,
             SETCODEFROM: ZERO,
@@ -1150,7 +1150,7 @@ macro_rules! op_instr {
     (@path $ty:ident, FRAMEDATALOAD) => { instr::framedataload<$ty> };
     (@path $ty:ident, FRAMEDATACOPY) => { instr::framedatacopy<$ty> };
     (@path $ty:ident, FRAMEPARAM) => { instr::frameparam<$ty> };
-    (@path $ty:ident, PROOFPARAM) => { instr::proofparam<$ty> };
+    (@path $ty:ident, HASCLAIM) => { instr::hasclaim<$ty> };
     (@path $ty:ident, TXTRACE) => { instr::txtrace<$ty> };
     (@path $ty:ident, EVENTDATACOPY) => { instr::eventdatacopy<$ty> };
 }

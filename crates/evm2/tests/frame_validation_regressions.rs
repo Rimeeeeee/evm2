@@ -1148,7 +1148,7 @@ mod nonces {
     #[test]
     fn nonce_introspection_returns_zero_first_key_for_the_empty_legacy_set() {
         let mut code = Vec::new();
-        for (index, selector) in [1, 13, 14, 15, 16].into_iter().enumerate() {
+        for (index, selector) in [1, 12, 13, 14, 15].into_iter().enumerate() {
             code.extend_from_slice(&[0x60, selector, 0xb0, 0x60, (index * 32) as u8, 0x52]);
         }
         code.extend_from_slice(&[0x60, 160, 0x5f, 0xf3]);

@@ -67,8 +67,9 @@ pub fn frameparam(cx: _, [index, param]: [Word]) -> Result<out> {
 }
 
 #[instruction]
-pub fn proofparam(cx: _, [index, param]: [Word]) -> Result<out> {
-    *out = cx.state.host().frame_proof_param(*index, *param).ok_or(InstrStop::OpcodeNotFound)?;
+pub fn hasclaim(cx: _, [verifier, key, msg]: [Word]) -> Result<out> {
+    *out =
+        cx.state.host().frame_has_claim(*verifier, *key, *msg).ok_or(InstrStop::OpcodeNotFound)?;
 }
 
 #[instruction]

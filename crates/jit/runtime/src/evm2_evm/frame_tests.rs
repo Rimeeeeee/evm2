@@ -28,16 +28,33 @@ fn run(
     let body = Address::with_last_byte(0xb0);
     let assertion = Address::with_last_byte(0xc0);
     let validation = [0x60, 3, 0x5f, 0x5f, 0xaa];
-    let body_code = [
+    let mut body_code = vec![
         0x5f, 0xb0, 0x50, // TXPARAM type
         0x60, 1, 0x60, 2, 0xb3, 0x50, // FRAMEPARAM execution budget
-        0x60, 11, 0xb0, 0x50, // TXPARAM proof count
-        0x60, 1, 0x5f, 0xb4, 0x50, // PROOFPARAM verifier at frame 0
+        0x60, 11, 0xb0, 0x50, // TXPARAM state gas left
+        0x5f, 0x5f, 0x5f, 0xb4, 0x50, // HASCLAIM absent claim
         0x60, 2, 0x5f, 0xb1, 0x50, // FRAMEDATALOAD
         0x60, 2, 0x60, 32, 0x5f, 0x5f, 0xb2, // FRAMEDATACOPY
         0x5f, 0x35, 0x5f, 0x55, // Ordinary SSTORE, with isolated state gas
-        0x60, 36, 0x5f, 0xa0, 0x00, // Consensus event includes both copies
     ];
+    // The proof uses explicit all-ones key/message words and verifier 0xd0.
+    for _ in 0..2 {
+        body_code.push(op::PUSH32);
+        body_code.extend_from_slice(&[1; 32]);
+    }
+    body_code.extend_from_slice(&[
+        op::PUSH1,
+        0xd0,
+        op::HASCLAIM,
+        op::PUSH1,
+        35,
+        op::MSTORE8,
+        op::PUSH1,
+        36,
+        op::PUSH0,
+        op::LOG0,
+        op::STOP,
+    ]);
     let mut assertion_code = vec![
         0x5f,
         0x60,
@@ -90,7 +107,7 @@ fn run(
         ..Default::default()
     })
     .collect();
-    // A pure verifier stays interpreted, while subsequent PROOFPARAM runs in compiled code.
+    // A pure verifier stays interpreted, while subsequent HASCLAIM runs in compiled code.
     frames.insert(
         0,
         Frame {
@@ -152,7 +169,7 @@ fn native_frames_match_interpreter_with_jit_aot_and_reloaded_artifacts() {
                     if state != 0 && !revert {
                         assert!(interpreted.result.status);
                         let mut expected = U256::from(42).to_be_bytes::<32>().to_vec();
-                        expected.extend_from_slice(&[0; 4]);
+                        expected.extend_from_slice(&[0, 0, 0, 1]);
                         assert_eq!(
                             interpreted.result.frame.as_ref().unwrap().outputs.last().unwrap(),
                             &Bytes::from(expected)

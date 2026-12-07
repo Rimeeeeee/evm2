@@ -2,15 +2,18 @@
 
 mod common;
 
+use alloy_consensus::{TxLegacy, transaction::Recovered};
 use alloy_eips::eip8141::{
-    Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, PROOF_READ_FLAG,
-    SECP256K1_VERIFIER,
+    Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER,
 };
-use alloy_primitives::{Address, B256, U256, hex};
+use alloy_primitives::{Address, B256, TxKind, U256, hex};
 use common::{APPROVE_BOTH, SENDER, frame, payload, recovered};
 use evm2::{
     Precompiles, SpecId,
-    interpreter::GasTracker,
+    bytecode::Bytecode,
+    ethereum::TxEnvelope,
+    evm::AccountInfo,
+    interpreter::{GasTracker, Host, InstrStop, Message, MessageKind},
     precompiles::frame_verifiers,
     registry::{FrameTransactionError, HandlerError},
 };
@@ -36,13 +39,13 @@ fn proof(target: Address, msg: B256, witness: &[u8], gas: u64) -> Frame {
 }
 
 #[test]
-fn verifier_registration_is_fork_specific_and_cache_order_independent() {
+fn protocol_verifiers_are_never_registered_as_precompiles() {
     for spec in
         [SpecId::OSAKA, SpecId::AMSTERDAM, SpecId::BOGOTA, SpecId::AMSTERDAM, SpecId::BOGOTA]
     {
         let precompiles = Precompiles::<evm2::BaseEvmTypes>::base(spec);
         for address in [SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER] {
-            assert_eq!(precompiles.as_map().contains(&address), spec == SpecId::BOGOTA);
+            assert!(!precompiles.as_map().contains(&address));
         }
     }
 }
@@ -144,20 +147,18 @@ fn zero_message_is_resolved_for_the_verifier_without_mutating_the_encoded_claim(
 }
 
 #[test]
-fn proof_data_requires_verify_mode_and_the_read_flag_even_for_zero_length_copy() {
+fn proof_data_is_hidden_even_for_zero_length_copy() {
     // FRAMEDATACOPY(0,0,0,0), then approve payment and execution.
     let read = [0x5f, 0x5f, 0x5f, 0x5f, 0xb2, 0x60, 3, 0x5f, 0x5f, 0xaa];
-    for readable in [false, true] {
-        let db = common::database_with_nonce_manager([
-            (SENDER, read.as_slice()),
-            (VERIFIER, &[0x00][..]),
-        ]);
-        let mut evm = common::evm(db);
-        let mut claim = proof(VERIFIER, B256::ZERO, &[], 4000);
-        claim.flags = if readable { PROOF_READ_FLAG } else { 0 };
-        let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER)]);
-        assert_eq!(evm.transact(&recovered(tx)).is_ok(), readable);
-    }
+    let db =
+        common::database_with_nonce_manager([(SENDER, read.as_slice()), (VERIFIER, &[0x00][..])]);
+    let mut evm = common::evm(db);
+    let tx =
+        payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]);
+    assert_eq!(
+        evm.transact(&recovered(tx)).unwrap_err(),
+        HandlerError::InvalidFrameTransaction(FrameTransactionError::VerifyFrameFailed)
+    );
 }
 
 #[test]
@@ -207,16 +208,18 @@ fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
             HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed)
         );
     }
-    let db = common::database_with_nonce_manager([(SENDER, APPROVE_BOTH)]);
-    let mut evm = common::evm(db);
-    let tx = payload(vec![
-        proof(Address::with_last_byte(1), B256::ZERO, &[], 10000),
-        frame(FrameMode::Verify, SENDER),
-    ]);
-    assert_eq!(
-        evm.transact(&recovered(tx)).unwrap_err(),
-        HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed)
-    );
+    for target in [1, 2, 4] {
+        let db = common::database_with_nonce_manager([(SENDER, APPROVE_BOTH)]);
+        let mut evm = common::evm(db);
+        let tx = payload(vec![
+            proof(Address::with_last_byte(target), B256::ZERO, &[], 10000),
+            frame(FrameMode::Verify, SENDER),
+        ]);
+        assert_eq!(
+            evm.transact(&recovered(tx)).unwrap_err(),
+            HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed)
+        );
+    }
 }
 
 #[test]
@@ -244,4 +247,66 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
         prefix.execution_gas,
         receipts.iter().map(|receipt| receipt.gas_used.execution).sum::<u64>()
     );
+}
+
+#[test]
+fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
+    let delegator = Address::with_last_byte(0xd2);
+    for target in [SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER] {
+        let db = common::database([(SENDER, &[][..]), (target, &[0xfe][..])]);
+        let mut evm = common::evm(db);
+        // Reserving an address for claims does not erase its raw state code from introspection.
+        assert_eq!(
+            evm.load_account(&target, true, false).unwrap().code.original_byte_slice(),
+            &[0xfe]
+        );
+        for kind in [
+            MessageKind::Call,
+            MessageKind::CallCode,
+            MessageKind::DelegateCall,
+            MessageKind::StaticCall,
+        ] {
+            let balance = evm.state_mut().account(&SENDER).unwrap().balance();
+            let target_balance = evm.state_mut().account(&target).unwrap().balance();
+            let mut message = Message::<evm2::BaseEvmTypes>::default();
+            message.kind = kind;
+            message.call_target = target;
+            message.destination =
+                if matches!(kind, MessageKind::CallCode | MessageKind::DelegateCall) {
+                    SENDER
+                } else {
+                    target
+                };
+            message.caller = SENDER;
+            message.gas_limit = 10_000;
+            message.value = if kind == MessageKind::Call { U256::ONE } else { U256::ZERO };
+            let result = evm.execute_message(&mut message).unwrap();
+            assert_eq!(result.stop, InstrStop::PrecompileError);
+            assert_eq!(result.gas.remaining(), 0);
+            assert_eq!(evm.state_mut().account(&SENDER).unwrap().balance(), balance);
+            assert_eq!(evm.state_mut().account(&target).unwrap().balance(), target_balance);
+        }
+        let tx = Recovered::new_unchecked(
+            TxEnvelope::Legacy(TxLegacy {
+                gas_limit: 100_000,
+                to: TxKind::Call(target),
+                ..Default::default()
+            }),
+            SENDER,
+        );
+        assert!(!evm.transact(&tx).unwrap().discard().status);
+        evm.overlay_db_mut().insert_account_info(
+            &delegator,
+            AccountInfo::default().with_code(Bytecode::new_eip7702(target)),
+        );
+        let tx = Recovered::new_unchecked(
+            TxEnvelope::Legacy(TxLegacy {
+                gas_limit: 100_000,
+                to: TxKind::Call(delegator),
+                ..Default::default()
+            }),
+            SENDER,
+        );
+        assert!(evm.transact(&tx).unwrap().discard().status);
+    }
 }

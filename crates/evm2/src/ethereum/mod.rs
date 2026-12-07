@@ -693,6 +693,11 @@ pub fn prepare_initial_frame<'a, T: EvmTypes>(
                     account.warm();
                     code = account.load_code()?;
                 }
+                if host.feature(EvmFeatures::EIP8141)
+                    && alloy_eips::eip8141::is_protocol_verifier(delegated_address)
+                {
+                    code = Bytecode::default();
+                }
                 code_address = delegated_address;
             }
             MessageExt {

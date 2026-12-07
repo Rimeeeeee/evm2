@@ -108,7 +108,13 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
         if delegated_account.is_cold {
             cost += additional_cold_cost;
         }
-        code = delegated_account.code;
+        code = if features.contains(EvmFeatures::EIP8141)
+            && alloy_eips::eip8141::is_protocol_verifier(delegated_address)
+        {
+            Bytecode::default()
+        } else {
+            delegated_account.code
+        };
         code_address = delegated_address;
     }
     let mut new_account_state_gas = 0;
