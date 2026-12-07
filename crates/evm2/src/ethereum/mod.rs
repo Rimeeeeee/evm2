@@ -664,7 +664,11 @@ pub fn prepare_initial_frame<'a, T: EvmTypes>(
             }
             // An empty recipient is never delegated, so the charge above and the resolution below
             // are mutually exclusive.
+            //
+            // EIP-8141: an indicator stored at a protocol verifier is not followed.
             if host.feature(EvmFeatures::EIP7702)
+                && !(host.feature(EvmFeatures::EIP8141)
+                    && alloy_eips::eip8141::is_protocol_verifier(to))
                 && let Some(delegated_address) = code.eip7702_address()
             {
                 if host.feature(EvmFeatures::EIP2780) {
