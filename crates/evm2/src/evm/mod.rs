@@ -4019,9 +4019,13 @@ mod tests {
         }
     }
 
-    #[test]
+    #[rstest::rstest]
+    #[case(false)]
+    #[case(true)]
     #[cfg(feature = "std")]
-    fn panic_in_nested_system_call_unwinds_out_of_borrowed_inspector_call() {
+    fn panic_in_nested_system_call_unwinds_out_of_borrowed_inspector_call(
+        #[case] was_system_call: bool,
+    ) {
         let registry = TxRegistry::new().with_handler(
             TEST_TX_TYPE,
             TxEnvelope::as_legacy,
@@ -4045,6 +4049,7 @@ mod tests {
             InMemoryDB::default(),
             precompiles,
         );
+        evm.in_system_call = was_system_call;
         let tx = test_tx(0);
         let mut inspector = NoopInspector::default();
 
@@ -4054,6 +4059,7 @@ mod tests {
 
         assert!(result.is_err());
         assert!(evm.inspector().is_none());
+        assert_eq!(evm.in_system_call, was_system_call);
     }
 
     #[derive(Clone, Copy)]

@@ -152,11 +152,12 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     /// It adds its own creations to them.
     pub fn execute_system_call(&mut self, tx: SystemTx) -> HandlerResult<TxResult<T>> {
         // Mark the transaction as a system call while it runs, whatever way it ends.
+        let was_system_call = self.in_system_call;
         self.in_system_call = true;
-        let result = self.execute_system_call_frame(tx);
-        self.in_system_call = false;
+        let mut guard = DropGuard::new(&mut *self, |evm| evm.in_system_call = was_system_call);
+        let result = guard.execute_system_call_frame(tx);
         // The overlay still holds this call's accounts: record the ones it created.
-        let Self { state, system_call_creates, .. } = self;
+        let Self { state, system_call_creates, .. } = &mut **guard;
         system_call_creates.extend(state.created_accounts().copied());
         result
     }
