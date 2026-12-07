@@ -7,7 +7,7 @@ use alloy_eips::eip8141::{
     Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER,
 };
 use alloy_primitives::{Address, B256, TxKind, U256, hex};
-use common::{APPROVE_BOTH, SENDER, frame, payload, recovered};
+use common::{APPROVE_BOTH, BODY, SENDER, frame, payload, recovered};
 use evm2::{
     Precompiles, SpecId,
     bytecode::Bytecode,
@@ -357,5 +357,52 @@ fn bogota_rejects_removed_extensions() {
         );
         let result = evm.transact(&recovered(tx)).unwrap().discard();
         assert_eq!(result.frame.unwrap().stops[1], InstrStop::OpcodeNotFound);
+    }
+}
+
+#[test]
+fn indicators_stored_at_protocol_verifiers_are_not_followed() {
+    let delegate = Address::with_last_byte(0xd3);
+    let origin = Address::with_last_byte(0xe0);
+    for target in [SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER] {
+        // CALL(50_000, target, 0, 0, 0, 0, 0), POP, STOP.
+        let mut caller = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x73];
+        caller.extend_from_slice(target.as_slice());
+        caller.extend_from_slice(&[0x61, 0xc3, 0x50, 0xf1, 0x50, 0x00]);
+        let legacy = |to| {
+            Recovered::new_unchecked(
+                TxEnvelope::Legacy(TxLegacy {
+                    gas_limit: 200_000,
+                    to: TxKind::Call(to),
+                    ..Default::default()
+                }),
+                origin,
+            )
+        };
+        let framed = recovered(payload(vec![
+            frame(FrameMode::Verify, SENDER),
+            frame(FrameMode::Sender, target),
+        ]));
+        for (tx, status) in [(legacy(target), false), (legacy(BODY), true), (framed, true)] {
+            let db = common::database([
+                (SENDER, APPROVE_BOTH),
+                (origin, &[][..]),
+                (BODY, &caller[..]),
+                (delegate, &[0x00][..]),
+            ]);
+            let mut evm = common::evm(db);
+            evm.overlay_db_mut().insert_account_info(
+                &target,
+                AccountInfo::default().with_code(Bytecode::new_eip7702(delegate)),
+            );
+            evm.state_mut().enable_bal_builder();
+            evm.state_mut().reset_bal_index();
+            evm.state_mut().bump_bal_index();
+            let result = evm.transact(&tx).unwrap().commit();
+            assert_eq!(result.status, status);
+            // The delegate is neither charged nor accessed, so it stays out of the BAL.
+            let bal = evm.state_mut().take_bal_builder().unwrap();
+            assert!(!bal.accounts.contains_key(&delegate));
+        }
     }
 }

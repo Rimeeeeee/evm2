@@ -741,7 +741,9 @@ fn execute_frame<T: EvmTypes>(
             return Err(InstrStop::OpcodeNotFound.into());
         }
         let mut code_address = target;
+        // An indicator stored at a protocol verifier is not followed.
         if !precompile
+            && !native
             && host.feature(EvmFeatures::EIP7702)
             && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
             && let Some(delegate) = code.eip7702_address()
