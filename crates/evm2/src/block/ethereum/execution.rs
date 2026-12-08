@@ -435,7 +435,7 @@ fn execute_system_calls<T: EvmTypes>(
         let (results, executed) =
             evm.system_call_group(calls.iter().cloned()).map_err(map_handler_error)?;
         for (call, result) in calls.iter().zip(&results) {
-            validate_system_call(call.system_contract_address, result)?;
+            validate_system_call::<T>(call.system_contract_address, result)?;
         }
         let outcome = executed.detach();
         let _ =
@@ -446,7 +446,7 @@ fn execute_system_calls<T: EvmTypes>(
             .iter()
             .map(|call| {
                 let executed = evm.system_call(call.clone()).map_err(map_handler_error)?;
-                validate_system_call(call.system_contract_address, executed.result())?;
+                validate_system_call::<T>(call.system_contract_address, executed.result())?;
                 let outcome = executed.detach();
                 Ok(commit_detached_transaction(
                     evm,

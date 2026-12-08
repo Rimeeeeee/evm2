@@ -155,6 +155,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     ///
     /// Each call has its own gas and revert scope. Code adoption is applied after each call;
     /// creation identity and SELFDESTRUCT deletion follow one transaction lifetime (EIP-8298).
+    /// The vector contains individual outcomes; the executed handle owns the group state.
     pub fn system_call_group(
         &mut self,
         txs: impl IntoIterator<Item = SystemTx>,
@@ -189,7 +190,8 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     ) -> HandlerResult<Vec<TxResult<T>>> {
         txs.into_iter()
             .map(|tx| {
-                let result = self.execute_system_call_frame(tx)?;
+                let mut result = self.execute_system_call_frame(tx)?;
+                result.logs = self.state.take_logs();
                 self.state.clear_transient_storage();
                 Ok(result)
             })

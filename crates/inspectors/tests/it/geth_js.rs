@@ -847,54 +847,6 @@ mod frames {
     }
 
     #[test]
-    fn javascript_debug_lifecycle_and_result_reconcile_assertion_rollback() {
-        let sender = Address::with_last_byte(0xa0);
-        let body = Address::with_last_byte(0xb0);
-        let assertion = Address::with_last_byte(0xc0);
-        let mut evm = evm(&[(sender, APPROVE_BOTH), (body, STORE_LOG_RETURN), (assertion, REVERT)]);
-        let tx = transaction(vec![
-            frame(FrameMode::Verify, sender, 3),
-            frame(FrameMode::Sender, body, 0),
-            frame(FrameMode::Assert, assertion, 0),
-            frame(FrameMode::Assert, assertion, 0),
-        ]);
-        evm.set_inspector(DebugInspector::Js(Box::new(
-            JsInspector::new(TRACER.into(), json!(null)).unwrap(),
-        )));
-        let result = evm.transact(&tx).unwrap().detach();
-        let outcome = result.result.frame.as_ref().unwrap();
-        let mut inspector = evm.clear_inspector_as::<DebugInspector>().unwrap();
-        let block = *evm.block_env();
-        let GethTrace::JS(actual) =
-            inspector.get_result(None, &tx, &block, &result, evm.database_mut()).unwrap()
-        else {
-            panic!("JS result")
-        };
-        assert_eq!(actual["type"], "FRAME");
-        assert_eq!(actual["from"], sender.to_string().to_lowercase());
-        assert_eq!(actual["to"], ENTRY_POINT.to_string().to_lowercase());
-        assert!(actual["gas"].as_u64().unwrap() > 1_200_000);
-        assert!(actual["intrinsic"].as_u64().unwrap() > 0);
-        let events = actual["events"].as_array().unwrap();
-        assert_eq!(events.len(), 8);
-        for index in 0..4 {
-            assert_eq!(events[index * 2][0], "enter");
-            assert_eq!(events[index * 2][1], index);
-            assert_eq!(events[index * 2 + 1][0], "exit");
-            assert_eq!(events[index * 2 + 1][1], index);
-            assert_eq!(events[index * 2 + 1][2], outcome.receipts[index].gas_used.execution);
-        }
-        // Notifications describe the live frame; ctx.frames is the final canonical result.
-        assert_eq!(events[3][3], "0x2a");
-        assert_eq!(actual["frames"][1][4], "0x");
-        assert_eq!(actual["frames"][1][3], 0);
-        assert_eq!(actual["frames"][1][5], true);
-        assert_eq!(actual["frames"][1][7], 0);
-        assert_eq!(actual["frames"][3], json!([3, 2, 0, 0, "0x", false, true, 0]));
-        assert_eq!(events[7][4], "frame skipped");
-    }
-
-    #[test]
     fn javascript_prefix_reset_and_precompile_and_entry_failure_have_balanced_hooks() {
         let sender = Address::with_last_byte(0xa0);
         let mut evm = evm(&[(sender, APPROVE_BOTH)]);

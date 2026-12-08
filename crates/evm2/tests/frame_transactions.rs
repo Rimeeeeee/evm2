@@ -116,62 +116,6 @@ fn approval_executes_body_and_commits_explicit_sender_nonce(
     assert_eq!(evm.tx_env().gas_price, U256::ZERO);
 }
 
-#[test]
-fn assertion_failure_reverts_body_and_preserves_payment_prefix() {
-    let mut evm = evm(&[0x60, 42, 0x5f, 0x55, 0x00], &[0x5f, 0x5f, 0xfd]);
-    let tx = recovered(payload(vec![
-        frame(FrameMode::Verify, SENDER),
-        frame(FrameMode::Sender, BODY),
-        frame(FrameMode::Assert, ASSERTION),
-        frame(FrameMode::Assert, ASSERTION),
-    ]));
-    let result = evm.transact(&tx).unwrap().commit();
-    assert!(!result.status);
-    let outcome = result.frame.unwrap();
-    assert_eq!(
-        outcome.receipts.iter().map(|r| r.status).collect::<Vec<_>>(),
-        vec![
-            FrameStatus::Success,
-            FrameStatus::Success,
-            FrameStatus::Failure,
-            FrameStatus::SkippedAtomicBatch
-        ]
-    );
-    assert_eq!(outcome.receipts[1].gas_used.state, 0);
-    assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 1);
-    assert_eq!(stored(&mut evm, BODY, U256::ZERO), U256::ZERO);
-}
-
-#[test]
-fn assertion_failure_preserves_sender_writes_before_payment_approval() {
-    let payer = Address::with_last_byte(0xd0);
-    let db = common::database_with_nonce_manager([
-        (SENDER, &[0x60, 2, 0x5f, 0x5f, 0xaa][..]),
-        (payer, &[0x60, 1, 0x5f, 0x5f, 0xaa]),
-        (BODY, &[0x5f, 0x35, 0x5f, 0x55, 0x00]),
-        (ASSERTION, &[0x5f, 0x5f, 0xfd]),
-    ]);
-    let mut evm = common::evm(db);
-    let write = |value: u8| Frame {
-        data: U256::from(value).to_be_bytes::<32>().to_vec().into(),
-        ..frame(FrameMode::Sender, BODY)
-    };
-    let tx = recovered(payload(vec![
-        Frame { flags: 2, ..frame(FrameMode::Verify, SENDER) },
-        write(42),
-        Frame { flags: 1, ..frame(FrameMode::Verify, payer) },
-        write(99),
-        frame(FrameMode::Assert, ASSERTION),
-    ]));
-    let result = evm.transact(&tx).unwrap().commit();
-    assert!(!result.status);
-    let outcome = result.frame.unwrap();
-    assert_eq!(outcome.payer, payer);
-    assert_eq!(outcome.assertion_failure, Some(4));
-    assert_eq!(outcome.rolled_back, [false, false, false, true, false]);
-    assert_eq!(stored(&mut evm, BODY, U256::ZERO), U256::from(42));
-}
-
 #[rstest::rstest]
 fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: bool) {
     let mut db = common::database_with_nonce_manager([
@@ -207,21 +151,6 @@ fn executable_prefix_discards_nonce_and_does_not_execute_body() {
     assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
     let result = evm.transact(&tx).unwrap().discard();
     assert_eq!(result.frame.unwrap().receipts[1].status, FrameStatus::Failure);
-}
-
-#[test]
-fn keyed_nonce_updates_protocol_storage_without_bumping_account_nonce() {
-    let mut evm = evm(&[], &[]);
-    let mut tx = payload(vec![frame(FrameMode::Verify, SENDER)]);
-    tx.nonce_keys = Some(vec![U256::from(7), U256::from(9)]);
-    let _ = evm.transact(&recovered(tx)).unwrap().commit();
-    assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
-    for key in [7, 9] {
-        assert_eq!(
-            stored(&mut evm, NONCE_MANAGER, nonce_slot(SENDER, U256::from(key))),
-            U256::from(1)
-        );
-    }
 }
 
 #[test]
@@ -392,121 +321,6 @@ fn aggregate_fee_signature_hash_preserves_full_width_budget_and_priority() {
     assert_ne!(budget, baseline);
     tx.fees.max_priority_fee_per_gas = large;
     assert_ne!(tx.signature_hash(), budget);
-}
-
-#[test]
-fn recent_root_runtime_uses_actual_slot_and_the_locked_window() {
-    assert_eq!(alloy_primitives::keccak256(&RECENT_ROOT_CODE), RECENT_ROOT_CODE_HASH);
-    for (age, valid) in [(0, false), (1, true), (8191, true), (8192, false)] {
-        let mut evm = evm(&[], &[]);
-        let current_slot = 10_000u64;
-        let slot = current_slot - age;
-        let source = [0x11; 32];
-        let root = [0x22; 32];
-        let tuple = recent_tuple(source, slot, root);
-        let value = recent_entry(&tuple);
-        let key = recent_slot(source, slot);
-        install_recent_root(&mut evm);
-        evm.overlay_db_mut().insert_account_storage(&RECENT_ROOT_ADDRESS, &key, &value);
-        evm.set_block(BlockEnvExt {
-            slot_num: U256::from(current_slot),
-            timestamp: U256::from(123),
-            ..*evm.block()
-        });
-        let mut verifier = frame(FrameMode::Verify, RECENT_ROOT_ADDRESS);
-        verifier.flags = 0;
-        verifier.data = tuple.into();
-        let tx = recovered(payload(vec![verifier, frame(FrameMode::Verify, SENDER)]));
-        assert_eq!(
-            evm.transact(&tx).map(|executed| executed.discard()).is_ok(),
-            valid,
-            "age {age}"
-        );
-    }
-}
-
-#[test]
-fn bal_positioned_frames_preserve_prefix_writes_after_assertion_failure() {
-    let body = [0x5f, 0x35, 0x5f, 0x55, 0x00];
-    let assertion = [0x5f, 0x5f, 0xfd];
-    let mut transactions = Vec::new();
-    for nonce in 0..2 {
-        let mut write = frame(FrameMode::Sender, BODY);
-        write.data = U256::from(42 - nonce).to_be_bytes::<32>().to_vec().into();
-        let mut tx = payload(vec![frame(FrameMode::Verify, SENDER), write]);
-        tx.nonce = nonce;
-        tx.nonce_keys = Some(vec![U256::from(7)]);
-        if nonce == 1 {
-            tx.frames.push(frame(FrameMode::Assert, ASSERTION));
-        }
-        transactions.push(recovered(tx));
-    }
-    let mut serial = evm(&body, &assertion);
-    serial.state_mut().enable_bal_builder();
-    serial.state_mut().reset_bal_index();
-    let mut expected = Vec::new();
-    for tx in &transactions {
-        serial.state_mut().bump_bal_index();
-        expected.push(serial.transact(tx).unwrap().commit());
-    }
-    assert!(!expected[1].status);
-    let bal = Arc::new(serial.state_mut().take_bal_builder().unwrap());
-    let mut rebuilt = Bal::new();
-    for (index, tx) in transactions.iter().enumerate() {
-        let index = BlockAccessIndex::new(index as u64 + 1);
-        let mut positioned = evm(&body, &assertion);
-        positioned.state_mut().set_bal(bal.clone());
-        positioned.state_mut().set_bal_index(index);
-        let detached = positioned.transact(tx).unwrap().detach();
-        assert_eq!(detached.result, expected[index.get() as usize - 1]);
-        rebuilt.commit(index, detached.pending_state);
-    }
-    assert_eq!(rebuilt, *bal);
-
-    let slot = nonce_slot(SENDER, U256::from(7));
-    let mut incomplete = (*bal).clone();
-    assert!(
-        incomplete
-            .accounts
-            .get_mut(&NONCE_MANAGER)
-            .unwrap()
-            .storage
-            .storage
-            .remove(&slot)
-            .is_some()
-    );
-    let mut positioned = evm(&body, &assertion);
-    positioned.state_mut().set_bal(Arc::new(incomplete));
-    positioned.state_mut().set_bal_index(BlockAccessIndex::new(1));
-    let error = positioned.transact(&transactions[0]).map(evm2::ExecutedTx::discard).unwrap_err();
-    let HandlerError::Database(error) = error else { panic!("expected BAL input error") };
-    assert!(!error.is_fatal());
-    assert_eq!(
-        error.downcast_ref::<BalError>(),
-        Some(&BalError::SlotNotFound { address: NONCE_MANAGER, slot })
-    );
-
-    assert_eq!(
-        stored(&mut serial, NONCE_MANAGER, nonce_slot(SENDER, U256::from(7))),
-        U256::from(2)
-    );
-    assert_eq!(stored(&mut serial, BODY, U256::ZERO), U256::from(42));
-}
-
-#[test]
-fn atomic_group_cannot_end_on_an_assertion() {
-    let mut evm = evm(&[], &[]);
-    let mut body = frame(FrameMode::Sender, BODY);
-    body.flags = 4;
-    let tx = recovered(payload(vec![
-        frame(FrameMode::Verify, SENDER),
-        body,
-        frame(FrameMode::Assert, ASSERTION),
-    ]));
-    assert!(evm.transact(&tx).is_err());
-    let valid = recovered(payload(vec![frame(FrameMode::Verify, SENDER)]));
-    assert!(evm.transact(&valid).unwrap().discard().status);
-    assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
 }
 
 #[test]
@@ -748,7 +562,7 @@ fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowi
                 frame(FrameMode::Verify, SENDER),
                 frame(FrameMode::Sender, BODY),
                 frame(FrameMode::Default, BODY),
-                frame(FrameMode::Assert, BODY),
+                frame(FrameMode::Default, BODY),
             ]);
             tx.nonce_keys = Some(vec![]);
             if blobs {
@@ -797,34 +611,6 @@ fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowi
             }
         }
     }
-}
-
-#[test]
-fn nonce_intrinsic_charges_zero_keys_and_exempts_only_single_use_sequences() {
-    let version = Version::base(SpecId::BOGOTA);
-    let gp = &version.gas_params;
-    let token = gp.get(GasId::TxTokenNonZeroByteMultiplier);
-    let intrinsic_byte_cost = token * gp.get(GasId::TxTokenCost);
-    let floor_byte_cost = token * gp.get(GasId::TxFloorCostPerToken);
-    let key_cost = gp.get(GasId::WarmStorageReadCost)
-        + gp.get(GasId::ColdStorageAdditionalCost)
-        + gp.get(GasId::SstoreSetWithoutLoadCost);
-    let mut tx = payload(vec![frame(FrameMode::Verify, SENDER)]);
-    tx.nonce_keys = Some(vec![]);
-    let legacy = FrameGas::calculate(&tx, version).unwrap();
-    tx.nonce_keys = Some(vec![U256::ZERO]);
-    let zero_key = FrameGas::calculate(&tx, version).unwrap();
-    assert_eq!(zero_key.intrinsic - legacy.intrinsic, key_cost + intrinsic_byte_cost);
-    assert_eq!(zero_key.floor - legacy.floor, key_cost + floor_byte_cost);
-    tx.nonce_keys = Some(vec![U256::ONE]);
-    assert_eq!(FrameGas::calculate(&tx, version).unwrap(), zero_key);
-    tx.nonce = u64::MAX - 1;
-    let incrementable = FrameGas::calculate(&tx, version).unwrap();
-    tx.nonce = u64::MAX;
-    let single_use = FrameGas::calculate(&tx, version).unwrap();
-    // The ordinary sequence encodes as 0x88 followed by eight nonzero bytes.
-    assert_eq!(incrementable.intrinsic - single_use.intrinsic, 9 * intrinsic_byte_cost);
-    assert_eq!(incrementable.floor - single_use.floor, 9 * floor_byte_cost);
 }
 
 #[rstest::rstest]

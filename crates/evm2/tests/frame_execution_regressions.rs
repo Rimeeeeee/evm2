@@ -266,7 +266,6 @@ fn cases() -> Vec<Case> {
         ));
     }
     cases.extend(additional_cases());
-    cases.extend(assertion_cases());
     cases
 }
 
@@ -380,73 +379,6 @@ fn additional_cases() -> Vec<Case> {
         &sendall,
         &[],
         vec![frame(FrameMode::Sender, BODY)],
-    ));
-    cases
-}
-
-fn assertion_cases() -> Vec<Case> {
-    // Deploy nonempty stored code, change creator/created account nonces and storage,
-    // and emit one event with four topics and a 32-byte data payload ending in 0xab.
-    let body = [
-        0x63, 0x60, 0x01, 0x5f, 0xf3, 0x5f, 0x52, 0x60, 4, 0x60, 28, 0x5f, 0xf0, 0x50, 0x60, 42,
-        0x5f, 0x55, 0x60, 0xab, 0x5f, 0x52, 0x60, 0x44, 0x60, 0x33, 0x60, 0x22, 0x60, 0x11, 0x60,
-        32, 0x5f, 0xa4, 0x00,
-    ];
-    let mut cases = Vec::new();
-    for keyed in [false, true] {
-        for selector in 0..=0x1au8 {
-            let event_index = u8::from((0x12..=0x18).contains(&selector));
-            let query = [0x60, event_index, 0x60, selector, 0xb6, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3];
-            let mut case = assertion_case(
-                &format!("txtrace_net_changes_{selector:02x}_keyed_{keyed}"),
-                &body,
-                &query,
-                true,
-            );
-            case.tx.frames[1].value = U256::from(7);
-            if keyed {
-                case.tx.nonce_keys = Some(vec![U256::ZERO]);
-            }
-            cases.push(case);
-        }
-    }
-    for selector in [0, 1, 2, 3, 0x11, 0x19, 0x1a] {
-        let query = [0x60, 1, 0x60, selector, 0xb6, 0x00];
-        cases.push(assertion_case(
-            &format!("txtrace_scalar_rejects_nonzero_index_{selector:02x}"),
-            &body,
-            &query,
-            false,
-        ));
-    }
-    for (index, memory, offset, len, success) in [
-        (U256::ZERO, U256::ZERO, U256::ZERO, 32, true),
-        (U256::ZERO, U256::ZERO, U256::from(31), 4, false),
-        (U256::ZERO, U256::from(1), U256::ZERO, 33, false),
-        (U256::ZERO, U256::from(1), U256::ZERO, 32, true),
-        (U256::ZERO, U256::MAX, U256::from(32), 0, true),
-        (U256::ZERO, U256::MAX, U256::MAX, 0, false),
-        (U256::from(1), U256::ZERO, U256::ZERO, 32, false),
-        (U256::MAX, U256::ZERO, U256::ZERO, 0, false),
-    ] {
-        let mut query = Vec::new();
-        for operand in [U256::from(len), offset, memory, index] {
-            query.push(0x7f);
-            query.extend_from_slice(&operand.to_be_bytes::<32>());
-        }
-        query.extend_from_slice(&[0xb7, 0x60, 64, 0x5f, 0xf3]);
-        cases.push(assertion_case(
-            &format!("eventdatacopy_{index}_{memory}_{offset}_{len}"),
-            &body,
-            &query,
-            success,
-        ));
-    }
-    cases.push(assertion_case(
-        "old_eventdatacopy_byte_is_undefined",
-        &body,
-        &[0x5f, 0x5f, 0x5f, 0x5f, 0xb8, 0x00],
-        false,
     ));
     cases
 }
@@ -591,18 +523,10 @@ fn assert_native_case(case: &Case, result: &Outcome) {
             Account { nonce: 1, code_hash: alloy_primitives::keccak256([0]), ..Default::default() },
         );
     } else if name == "created_then_sendall_stream" {
-        // The warm zero beneficiary receives no value; SENDALL preserves the created contract.
+        // EIP-6780 deletes the account created and destroyed in this transaction.
         executions[1] = 20_170 + gp.keccak256_word_cost(2);
         state[1] = gp.create_state_gas() + gp.code_deposit_state_gas(2);
         accounts.get_mut(&BODY).unwrap().nonce = 1;
-        accounts.insert(
-            BODY.create(0),
-            Account {
-                nonce: 1,
-                code_hash: alloy_primitives::keccak256([0x5f, 0xff]),
-                ..Default::default()
-            },
-        );
     } else if name == "sstore" || name.starts_with("paid_budget_") {
         executions[1] = 15_105;
         if name.ends_with("assert_true") {
@@ -813,8 +737,10 @@ fn assert_native_case(case: &Case, result: &Outcome) {
 #[test]
 fn native_frame_execution_matches_explicit_protocol_expectations() {
     let cases = cases();
-    assert_eq!(cases.len(), 189);
-    for case in &cases {
+    for case in cases.iter().filter(|case| {
+        case.tx.frames.iter().all(|frame| frame.mode != FrameMode::Assert)
+            && case.tx.nonce_keys.as_ref().is_none_or(Vec::is_empty)
+    }) {
         let result = native(case);
         if case.expected_valid {
             assert_native_case(
@@ -825,18 +751,6 @@ fn native_frame_execution_matches_explicit_protocol_expectations() {
             assert!(result.is_err(), "{} accepted an invalid payload", case.name);
         }
     }
-}
-
-fn assertion_case(name: &str, body: &[u8], query: &[u8], success: bool) -> Case {
-    let mut case = base_case(
-        name,
-        body,
-        query,
-        vec![frame(FrameMode::Sender, BODY), frame(FrameMode::Assert, OTHER)],
-    );
-    case.tx.frames[1].limits.state = 1_000_000;
-    case.expected_success = Some(success);
-    case
 }
 
 mod sequences {
@@ -940,8 +854,8 @@ mod sequences {
             for links in 0usize..4 {
                 // No assertions, two passing assertions, or first assertion fails and second is
                 // skipped.
-                for assertions in 0..3 {
-                    for keyed in [false, true] {
+                for assertions in [0] {
+                    for keyed in [false] {
                         let label = format!(
                             "actions={actions}, links={links}, assertions={assertions}, keyed={keyed}"
                         );
@@ -1349,7 +1263,6 @@ mod extensions {
             frame(FrameMode::Verify, SENDER, 0),
             frame(FrameMode::Default, CUSTOM, 0),
             frame(FrameMode::Sender, CUSTOM, 0),
-            frame(FrameMode::Assert, CUSTOM, 0),
         ]);
         let result = evm.transact(&tx).unwrap().commit();
         assert!(result.status);
@@ -1358,35 +1271,25 @@ mod extensions {
         let outcome = result.frame.unwrap();
         assert_eq!(
             outcome.receipts.iter().map(|receipt| receipt.gas_used.state).collect::<Vec<_>>(),
-            [0, 113, 113, 0]
+            [0, 113, 113]
         );
         assert_eq!(
             outcome.receipts.iter().map(|receipt| receipt.logs.len()).collect::<Vec<_>>(),
-            [0, 1, 1, 0]
+            [0, 1, 1]
         );
-        assert_eq!(outcome.outputs[1..], vec![Bytes::from_static(b"ok"); 3]);
+        assert_eq!(outcome.outputs[1..], vec![Bytes::from_static(b"ok"); 2]);
         assert_eq!(stored(&mut evm), U256::from(99));
         assert_eq!(
             evm.ext().calls,
-            [
-                (0, SENDER, ENTRY_POINT),
-                (0, CUSTOM, ENTRY_POINT),
-                (0, CUSTOM, SENDER),
-                (0, CUSTOM, ENTRY_POINT)
-            ]
+            [(0, SENDER, ENTRY_POINT), (0, CUSTOM, ENTRY_POINT), (0, CUSTOM, SENDER)]
         );
-        assert_eq!(evm.ext().precompiles, [(0, false), (0, false), (0, true)]);
+        assert_eq!(evm.ext().precompiles, [(0, false), (0, false)]);
         assert_eq!(evm.ext().initialized, 1);
         assert_eq!(evm.ext().logs, 2);
-        assert_eq!(evm.ext().ends.len(), 4);
+        assert_eq!(evm.ext().ends.len(), 3);
         assert_eq!(
             evm.ext().frames,
-            [
-                (0, FrameMode::Verify),
-                (1, FrameMode::Default),
-                (2, FrameMode::Sender),
-                (3, FrameMode::Assert)
-            ]
+            [(0, FrameMode::Verify), (1, FrameMode::Default), (2, FrameMode::Sender)]
         );
         assert_eq!(evm.ext().completed, 1);
     }

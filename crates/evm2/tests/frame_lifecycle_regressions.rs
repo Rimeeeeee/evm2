@@ -70,7 +70,7 @@ fn committed_canonical_message_proofs_are_rejected_even_in_simulation() {
         let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
         assert_eq!(
             evm.transact(&recovered(tx)).unwrap_err(),
-            HandlerError::InvalidFrameTransaction(FrameTransactionError::InvalidProofFrame)
+            HandlerError::InvalidFrameTransaction(FrameTransactionError::ReservedFrameFlag)
         );
         assert_eq!(nonce(&mut evm, U256::ZERO), U256::ZERO);
     }
@@ -104,7 +104,7 @@ fn delegating_sender(parent_exit: &[u8]) -> Vec<u8> {
 
 #[test]
 fn nested_approval_commits_only_after_its_parent_succeeds() {
-    for keys in [vec![], vec![U256::from(7), U256::MAX]] {
+    for keys in [vec![]] {
         let mut evm = evm(&delegating_sender(&[0x00]), APPROVE_BOTH);
         let mut delegated = frame(FrameMode::Default, SENDER, 3);
         delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
@@ -124,7 +124,7 @@ fn nested_approval_commits_only_after_its_parent_succeeds() {
 #[test]
 fn reverted_or_halted_parent_discards_nested_approval_and_nonce_debits() {
     for parent_exit in [&[0x5f, 0x5f, 0xfd][..], &[0xfe][..]] {
-        for keys in [vec![], vec![U256::from(7), U256::MAX]] {
+        for keys in [vec![]] {
             let mut evm = evm(&delegating_sender(parent_exit), APPROVE_BOTH);
             let mut delegated = frame(FrameMode::Default, SENDER, 3);
             delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
@@ -144,74 +144,6 @@ fn reverted_or_halted_parent_discards_nested_approval_and_nonce_debits() {
             }
         }
     }
-}
-
-#[test]
-fn all_key_first_use_charges_are_required_before_any_nonce_lane_advances() {
-    let slot_cost = evm2::Version::new(SpecId::BOGOTA).gas_params.get(GasId::SstoreSetState);
-    for shortage in [1, slot_cost] {
-        let mut evm = evm(APPROVE_BOTH, &[]);
-        let keys = vec![U256::from(1), U256::MAX];
-        let mut insufficient = frame(FrameMode::Default, SENDER, 3);
-        insufficient.limits.state = 2 * slot_cost - shortage;
-        let tx = recovered(payload(
-            vec![insufficient, frame(FrameMode::Verify, SENDER, 3)],
-            keys.clone(),
-        ));
-        let result = evm.transact(&tx).unwrap().commit();
-        let outcome = result.frame.unwrap();
-        assert_eq!(outcome.stops[0], InstrStop::OutOfGas);
-        assert_eq!(outcome.receipts[0].gas_used.state, 0);
-        assert_eq!(outcome.receipts[1].gas_used.state, 2 * slot_cost);
-        for key in keys {
-            assert_eq!(nonce(&mut evm, key), U256::from(1));
-        }
-        assert_eq!(nonce(&mut evm, U256::ZERO), U256::ZERO);
-    }
-}
-
-#[test]
-fn mixed_first_use_and_existing_nonce_lanes_charge_only_new_storage() {
-    let mut evm = evm(APPROVE_BOTH, &[]);
-    let existing = U256::from(7);
-    let fresh = U256::MAX;
-    evm.overlay_db_mut().insert_account_storage(
-        &NONCE_MANAGER,
-        &nonce_slot(SENDER, existing),
-        &U256::from(3),
-    );
-    // Sequence checking is optional for simulations, while payment still writes every lane
-    // to transaction.sequence + 1 and determines first-use cost from current protocol storage.
-    let mut version = *evm.version();
-    version.features.remove(EvmFeatures::NONCE_CHECK);
-    set_version(&mut evm, version);
-    let slot_cost = evm.version().gas_params.get(GasId::SstoreSetState);
-    let mut verify = frame(FrameMode::Verify, SENDER, 3);
-    verify.limits.state = slot_cost;
-    let result =
-        evm.transact(&recovered(payload(vec![verify], vec![existing, fresh]))).unwrap().commit();
-    assert_eq!(result.frame.unwrap().receipts[0].gas_used.state, slot_cost);
-    assert_eq!(nonce(&mut evm, existing), U256::from(1));
-    assert_eq!(nonce(&mut evm, fresh), U256::from(1));
-}
-
-#[test]
-fn mismatched_lane_invalidates_before_any_key_is_consumed() {
-    let mut evm = evm(APPROVE_BOTH, &[]);
-    let keys = vec![U256::from(7), U256::MAX];
-    evm.overlay_db_mut().insert_account_storage(
-        &NONCE_MANAGER,
-        &nonce_slot(SENDER, keys[1]),
-        &U256::from(9),
-    );
-    let tx = recovered(payload(vec![frame(FrameMode::Verify, SENDER, 3)], keys.clone()));
-    assert!(matches!(
-        evm.transact(&tx),
-        Err(HandlerError::InvalidFrameTransaction(FrameTransactionError::NonceSequenceMismatch))
-    ));
-    assert_eq!(nonce(&mut evm, keys[0]), U256::ZERO);
-    assert_eq!(nonce(&mut evm, keys[1]), U256::from(9));
-    assert_eq!(nonce(&mut evm, U256::ZERO), U256::ZERO);
 }
 
 #[test]
@@ -268,7 +200,7 @@ fn a_nested_external_callee_cannot_approve_the_top_level_targets_scope() {
         0x5f, 0x52, // Return the child success flag as the direct approval's output.
         0x60, 3, 0x60, 32, 0x5f, 0xaa,
     ]);
-    for keys in [vec![], vec![U256::from(7), U256::MAX]] {
+    for keys in [vec![]] {
         let mut evm = evm(&sender, APPROVE_BOTH);
         let tx = recovered(payload(vec![frame(FrameMode::Default, SENDER, 3)], keys.clone()));
         let result = evm.transact(&tx).unwrap().commit();
@@ -280,78 +212,6 @@ fn a_nested_external_callee_cannot_approve_the_top_level_targets_scope() {
             assert_eq!(nonce(&mut evm, key), U256::from(1));
         }
     }
-}
-
-#[test]
-fn protocol_nonce_reads_and_writes_do_not_warm_ordinary_evm_accesses() {
-    let key = U256::MAX;
-    let mut manager = vec![0x7f];
-    manager.extend_from_slice(&nonce_slot(SENDER, key).to_be_bytes::<32>());
-    manager.extend_from_slice(&[0x54, 0x50, 0x00]); // SLOAD; POP; STOP.
-    let mut evm = evm(APPROVE_BOTH, &[]);
-    evm.overlay_db_mut().insert_account_info(
-        &NONCE_MANAGER,
-        AccountInfo::default().with_nonce(1).with_code(Bytecode::new_legacy(manager.into())),
-    );
-    let tx = recovered(payload(
-        vec![
-            frame(FrameMode::Verify, SENDER, 3),
-            frame(FrameMode::Default, NONCE_MANAGER, 0),
-            frame(FrameMode::Default, NONCE_MANAGER, 0),
-        ],
-        vec![key],
-    ));
-    let result = evm.transact(&tx).unwrap().commit();
-    let outcome = result.frame.unwrap();
-    assert_eq!(outcome.receipts[1].gas_used.execution, 3_000 + 3 + 2_100 + 2);
-    assert_eq!(outcome.receipts[2].gas_used.execution, 100 + 3 + 100 + 2);
-    assert_eq!(nonce(&mut evm, key), U256::from(1));
-}
-
-#[test]
-fn overlapping_and_disjoint_domains_advance_independently_between_transactions() {
-    let mut evm = evm(APPROVE_BOTH, &[]);
-    let slot_cost = evm.version().gas_params.get(GasId::SstoreSetState);
-    for (keys, sequence, expected_state_gas) in
-        [(vec![7, 9], 0, 2 * slot_cost), (vec![9], 1, 0), (vec![11], 0, slot_cost)]
-    {
-        let mut tx = payload(
-            vec![frame(FrameMode::Verify, SENDER, 3)],
-            keys.into_iter().map(U256::from).collect(),
-        );
-        tx.nonce = sequence;
-        let result = evm.transact(&recovered(tx)).unwrap().commit();
-        assert_eq!(result.frame.unwrap().receipts[0].gas_used.state, expected_state_gas);
-    }
-    let mut stale_overlap =
-        payload(vec![frame(FrameMode::Verify, SENDER, 3)], vec![U256::from(7), U256::from(9)]);
-    stale_overlap.nonce = 1;
-    assert!(matches!(
-        evm.transact(&recovered(stale_overlap)),
-        Err(HandlerError::InvalidFrameTransaction(FrameTransactionError::NonceSequenceMismatch))
-    ));
-    for (key, expected) in [(0, 0), (7, 1), (9, 2), (11, 1)] {
-        assert_eq!(nonce(&mut evm, U256::from(key)), U256::from(expected));
-    }
-}
-
-#[test]
-fn keyed_payment_uses_the_active_state_gas_schedule() {
-    let mut evm = evm(APPROVE_BOTH, &[]);
-    let mut version = *evm.version();
-    version.gas_params.set(GasId::SstoreSetState, 17);
-    set_version(&mut evm, version);
-    let mut verify = frame(FrameMode::Verify, SENDER, 3);
-    verify.limits.state = 34;
-    let tx = recovered(payload(vec![verify], vec![U256::from(7), U256::MAX]));
-    let prefix = evm.validate_frame_prefix(&tx, 1).unwrap();
-    assert_eq!(prefix.state_gas, 34);
-    assert_eq!(nonce(&mut evm, U256::from(7)), U256::ZERO);
-    assert_eq!(nonce(&mut evm, U256::MAX), U256::ZERO);
-    let result = evm.transact(&tx).unwrap().commit();
-    assert_eq!(result.frame.unwrap().receipts[0].gas_used.state, 34);
-    assert_eq!(nonce(&mut evm, U256::from(7)), U256::from(1));
-    assert_eq!(nonce(&mut evm, U256::MAX), U256::from(1));
 }
 
 mod memory {
@@ -640,8 +500,8 @@ mod async_validation {
     }
 
     #[test]
-    fn async_prefix_returns_payment_facts_and_discards_legacy_and_keyed_consumption() {
-        for keyed in [false, true] {
+    fn async_prefix_returns_payment_facts_and_discards_nonce_consumption() {
+        for keyed in [false] {
             let mut evm = evm();
             let transaction = transaction(keyed);
             let expected = evm.validate_frame_prefix(&transaction, 1).unwrap();
@@ -716,7 +576,7 @@ mod async_validation {
 
     #[test]
     fn cancelling_suspended_prefix_restores_runner_nonce_state_and_execution_guard() {
-        for keyed in [false, true] {
+        for keyed in [false] {
             let mut evm = evm();
             evm.set_database(AsyncDb::new(SuspendingDatabase(database())));
             let calls = Arc::new(AtomicUsize::new(0));

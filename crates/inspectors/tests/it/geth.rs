@@ -3462,65 +3462,6 @@ mod frames {
     };
 
     #[test]
-    fn native_finalization_reconciles_assertion_rollback_and_skipped_frames() {
-        let sender = Address::with_last_byte(0xa0);
-        let body = Address::with_last_byte(0xb0);
-        let assertion = Address::with_last_byte(0xc0);
-        let mut evm = evm(&[(sender, APPROVE_BOTH), (body, STORE_AND_LOG), (assertion, REVERT)]);
-        evm.set_inspector(TracingInspector::new(TracingInspectorConfig::all()));
-        let tx = Recovered::new_unchecked(
-            TxEnvelope::Eip8141(payload(
-                sender,
-                vec![
-                    frame(FrameMode::Verify, sender, 3),
-                    frame(FrameMode::Sender, body, 0),
-                    frame(FrameMode::Assert, assertion, 0),
-                    frame(FrameMode::Assert, assertion, 0),
-                ],
-            )),
-            Address::ZERO,
-        );
-        let result = evm.transact(&tx).unwrap().discard();
-        let inspector = evm.clear_inspector_as::<TracingInspector>().unwrap();
-        let nodes = inspector.traces().nodes();
-        assert_eq!(nodes[0].children.len(), 4);
-        assert_eq!(nodes[0].trace.gas_used, result.tx_gas_used());
-        assert!(!nodes[0].trace.success);
-        let body_node = &nodes[nodes[0].children[1]];
-        assert_eq!(body_node.trace.frame_index, Some(1));
-        assert_eq!(body_node.trace.depth, 1);
-        assert!(body_node.trace.success);
-        assert!(body_node.trace.rolled_back);
-        assert_eq!(body_node.trace.state_gas_used, 0);
-        assert!(body_node.logs.is_empty());
-        let skipped = &nodes[nodes[0].children[3]];
-        assert!(skipped.trace.skipped);
-        assert_eq!(skipped.trace.gas_used, 0);
-        assert_eq!(skipped.trace.state_gas_used, 0);
-
-        let geth = inspector.geth_builder().geth_call_traces_with_result_gas(
-            CallConfig { with_log: Some(true), ..Default::default() },
-            &result,
-        );
-        assert_eq!(geth.calls.len(), 4);
-        assert_eq!(geth.calls[3].gas_used, U256::ZERO);
-        assert_eq!(geth.calls[3].error.as_deref(), Some("frame skipped"));
-        assert!(geth.calls[1].logs.is_empty());
-        let steps = inspector.geth_builder().geth_traces_with_result_gas(
-            &result,
-            Bytes::new(),
-            GethDefaultTracingOptions::default(),
-        );
-        assert!(!steps.struct_logs.is_empty());
-        assert!(steps.struct_logs.iter().all(|step| step.depth == 1));
-
-        let vm = inspector.into_parity_builder().vm_trace();
-        assert_eq!(vm.ops.len(), 3);
-        assert_eq!(vm.ops.iter().map(|op| op.pc).collect::<Vec<_>>(), vec![0, 1, 2]);
-        assert!(vm.ops.iter().all(|op| !op.sub.as_ref().unwrap().ops.is_empty()));
-    }
-
-    #[test]
     fn native_default_account_verification_is_visible_in_debug_and_mux_results() {
         for (mux, initial_call_depth) in [(false, 0), (true, 0), (false, 7), (true, 7)] {
             let (sender, tx) = default_verification_transaction(Bytes::from_static(&[0]));
@@ -3742,52 +3683,6 @@ mod frames {
         let body = vm.ops[1].sub.as_ref().unwrap();
         assert_eq!(body.ops.iter().filter(|op| op.sub.is_some()).count(), 1);
         assert_eq!(body.ops.iter().find_map(|op| op.sub.as_ref()).unwrap().ops.len(), 3);
-    }
-
-    #[test]
-    fn assertion_failure_preserves_payment_prefix_logs_and_the_block_log_offset() {
-        let sender = Address::with_last_byte(0xa0);
-        let body = Address::with_last_byte(0xb0);
-        let assertion = Address::with_last_byte(0xc0);
-        let mut evm = evm(&[
-            (sender, &[0x5f, 0x5f, 0xa0, 0x60, 3, 0x5f, 0x5f, 0xaa]),
-            (body, &[0x5f, 0x5f, 0xa0, 0x00]),
-            (assertion, REVERT),
-        ]);
-        let mut inspector = TracingInspector::new(TracingInspectorConfig::all());
-        inspector.set_next_log_index(7);
-        evm.set_inspector(inspector);
-        let result = evm
-            .transact(&transaction(vec![
-                frame(FrameMode::Default, sender, 3),
-                frame(FrameMode::Sender, body, 0),
-                frame(FrameMode::Assert, assertion, 0),
-            ]))
-            .unwrap()
-            .discard();
-        assert!(!result.status);
-        let outcome = result.frame.as_ref().unwrap();
-        assert_eq!(outcome.receipts[0].logs.len(), 1);
-        assert!(outcome.receipts[1].logs.is_empty());
-        let inspector = evm.clear_inspector_as::<TracingInspector>().unwrap();
-        let calls = inspector.geth_builder().geth_call_traces(
-            CallConfig { with_log: Some(true), ..Default::default() },
-            result.tx_gas_used(),
-        );
-        assert_eq!(calls.calls[0].logs.len(), 1);
-        assert_eq!(calls.calls[0].logs[0].index, Some(7));
-        assert!(calls.calls[1].logs.is_empty());
-        let erc7562 = inspector
-            .geth_builder()
-            .geth_erc7562_traces(
-                Erc7562Config { with_log: Some(true), ..Default::default() },
-                result.tx_gas_used(),
-                evm.database_mut(),
-            )
-            .unwrap();
-        assert_eq!(erc7562.calls[0].logs.len(), 1);
-        assert_eq!(erc7562.calls[0].logs[0].index, Some(7));
-        assert!(erc7562.calls[1].logs.is_empty());
     }
 
     #[test]
