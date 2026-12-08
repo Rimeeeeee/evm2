@@ -3453,18 +3453,15 @@ fn test_geth_prestate_diff_selfdestruct_keeps_read_slots() {
 mod frames {
     use super::*;
     use crate::utils::frames::*;
-    use alloy_consensus::transaction::Recovered;
     use alloy_eips::eip8141::{ENTRY_POINT, FrameMode, FrameStatus};
     use evm2::{
-        ExecutionConfig, Precompiles, Version,
-        ethereum::{TxEnvelope, ethereum_tx_registry},
-        interpreter::Host,
+        ExecutionConfig, Precompiles, Version, ethereum::ethereum_tx_registry, interpreter::Host,
     };
 
     #[test]
     fn native_default_account_verification_is_visible_in_debug_and_mux_results() {
         for (mux, initial_call_depth) in [(false, 0), (true, 0), (false, 7), (true, 7)] {
-            let (sender, tx) = default_verification_transaction(Bytes::from_static(&[0]));
+            let (sender, tx) = default_verification_transaction();
             let mut evm = evm(&[(sender, &[])]);
             let spec = evm2::SpecId::BOGOTA;
             let version = Version::new(spec);
@@ -3648,19 +3645,28 @@ mod frames {
             (child, &[0x60, 42, 0x50, 0x00]),
         ]);
         evm.set_inspector(TracingInspector::new(TracingInspectorConfig::all()));
-        let result = evm
-            .transact(&transaction(vec![
-                frame(FrameMode::Verify, sender, 3),
-                frame(FrameMode::Sender, body, 0),
-            ]))
-            .unwrap()
-            .discard();
+        let tx = transaction(vec![
+            frame(FrameMode::Verify, sender, 3),
+            frame(FrameMode::Sender, body, 0),
+        ]);
+        let result = evm.transact(&tx).unwrap().discard();
         let inspector = evm.clear_inspector_as::<TracingInspector>().unwrap();
         let full = inspector.geth_builder().geth_traces(
             result.tx_gas_used(),
+            !result.is_success(),
             Bytes::new(),
             GethDefaultTracingOptions::default(),
         );
+        evm.set_inspector(evm2_inspectors::tracing::RawStructLogInspector::new(
+            GethDefaultTracingOptions::default(),
+        ));
+        let raw_result = evm.transact(&tx).unwrap().discard();
+        let mut raw =
+            evm.clear_inspector_as::<evm2_inspectors::tracing::RawStructLogInspector>().unwrap();
+        let raw_frame = raw.take_frame(&raw_result);
+        let raw_steps: Vec<alloy_rpc_types_trace::geth::StructLog> =
+            serde_json::from_str(raw_frame.struct_logs.get()).unwrap();
+        assert_eq!(raw_steps, full.struct_logs);
         let expected =
             inspector.traces().nodes().iter().map(|node| node.trace.steps.len()).sum::<usize>();
         assert_eq!(full.struct_logs.len(), expected);
@@ -3673,6 +3679,7 @@ mod frames {
         for (limit, count) in [(1, 1), (bytes_before_sixth, 6)] {
             let limited = inspector.geth_builder().geth_traces(
                 result.tx_gas_used(),
+                !result.is_success(),
                 Bytes::new(),
                 GethDefaultTracingOptions { limit: Some(limit), ..Default::default() },
             );
@@ -3727,6 +3734,7 @@ mod frames {
             assert!(!nodes[nodes[0].children[1]].trace.entered_evm);
             let steps = inspector.geth_builder().geth_traces(
                 result.tx_gas_used(),
+                !result.is_success(),
                 Bytes::new(),
                 GethDefaultTracingOptions::default(),
             );

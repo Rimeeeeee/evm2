@@ -130,9 +130,7 @@ pub(crate) mod frames {
     }
 
     /// Signs a default-account verification frame with its canonical transaction hash.
-    pub(crate) fn default_verification_transaction(
-        data: Bytes,
-    ) -> (Address, Recovered<TxEnvelope>) {
+    pub(crate) fn default_verification_transaction() -> (Address, Recovered<TxEnvelope>) {
         let key = SigningKey::from_slice(&[0x11; 32]).unwrap();
         let sender =
             Address::from_raw_public_key(&key.verifying_key().to_sec1_point(false).as_bytes()[1..]);
@@ -148,7 +146,7 @@ pub(crate) mod frames {
                     data: claim.into(),
                     ..Default::default()
                 },
-                Frame { data, ..frame(FrameMode::Verify, sender, 3) },
+                frame(FrameMode::Verify, sender, 3),
             ],
         );
         let (sig, recid) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());

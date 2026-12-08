@@ -16,7 +16,7 @@ use evm2::{
     env::BlockEnv,
     ethereum::eip8141::FrameGas,
     evm::DynDatabase,
-    interpreter::{Host, Interpreter, Message, MessageResult},
+    interpreter::{Interpreter, Message, MessageResult},
 };
 use thiserror::Error;
 

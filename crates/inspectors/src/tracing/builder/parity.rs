@@ -248,11 +248,13 @@ impl ParityTraceBuilder {
 
         // Excluded precompile calls are not attached to their parent; collect them in call order.
         let mut precompiles = HashMap::<usize, Vec<&CallTraceNode>>::default();
-        for node in nodes.iter().filter(|node| self.excluded[node.idx]) {
-            if let Some(parent) = node.parent
-                && !self.excluded[parent]
-            {
-                precompiles.entry(parent).or_default().push(node);
+        if !self.excluded.is_empty() {
+            for node in nodes.iter().filter(|node| self.excluded[node.idx]) {
+                if let Some(parent) = node.parent
+                    && !self.excluded[parent]
+                {
+                    precompiles.entry(parent).or_default().push(node);
+                }
             }
         }
 

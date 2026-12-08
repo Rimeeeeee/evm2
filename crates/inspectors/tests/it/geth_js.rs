@@ -830,7 +830,7 @@ mod frames {
 
     #[test]
     fn javascript_proof_and_default_verification_emit_enter_and_exit() {
-        let (sender, tx) = default_verification_transaction(Bytes::from_static(&[0]));
+        let (sender, tx) = default_verification_transaction();
         let mut evm = evm(&[(sender, &[])]);
         evm.set_inspector(JsInspector::new(TRACER.into(), json!(null)).unwrap());
         let result = evm.transact(&tx).unwrap().detach();

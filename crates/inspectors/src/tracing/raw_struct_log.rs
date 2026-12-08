@@ -8,12 +8,14 @@ use crate::tracing::{
     step_refund_counter, storage_change,
     types::{OpNaming, is_call_like},
 };
-use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
+use alloy_eips::eip8141::FrameStatus;
 use alloy_primitives::{Address, B256, Bytes, U256, hex, map::AddressMap};
 use alloy_rpc_types_trace::geth::GethDefaultTracingOptions;
 use core::{mem, ops::Range};
 use evm2::{
     EvmFeatures, EvmTypes, Inspector, InspectorConfig, TxResultExt,
+    ethereum::eip8141::FrameGas,
     interpreter::{InstrStop, Interpreter, Message, MessageResult, opcode::OpCode},
 };
 use serde_json::value::RawValue;
@@ -76,6 +78,8 @@ pub struct RawStructLogInspector {
     ///
     /// This is filled during execution.
     features: EvmFeatures,
+    /// Whether top-level messages belong to one frame transaction.
+    frame_transaction: bool,
 }
 
 impl RawStructLogInspector {
@@ -100,6 +104,7 @@ impl RawStructLogInspector {
             patches: Patches::default(),
             storage: AddressMap::default(),
             features: EvmFeatures::empty(),
+            frame_transaction: false,
         }
     }
 
@@ -148,6 +153,7 @@ impl RawStructLogInspector {
             patches,
             storage,
             features,
+            frame_transaction,
             // kept
             opts,
             capacity_hint: _,
@@ -167,6 +173,7 @@ impl RawStructLogInspector {
         patches.clear();
         storage.clear();
         *features = EvmFeatures::empty();
+        *frame_transaction = false;
         budget.recorded = 0;
         budget.exceeded = false;
     }
@@ -198,7 +205,10 @@ impl RawStructLogInspector {
 
         let eip8037 = self.features.contains(EvmFeatures::EIP8037);
         RawDefaultFrame {
-            failed: !result.is_success(),
+            failed: !result.is_success()
+                || result.frame.as_ref().is_some_and(|frame| {
+                    frame.receipts.iter().any(|receipt| receipt.status != FrameStatus::Success)
+                }),
             gas: result.tx_gas_used(),
             execution_gas_used: eip8037.then(|| result.execution_gas_spent()),
             state_gas_used: eip8037.then(|| result.state_gas_spent()),
@@ -356,6 +366,14 @@ impl RawStructLogInspector {
         self.step = StepState::Recording(step);
     }
 
+    fn start_root(&mut self) {
+        self.logs.clear();
+        self.patches.clear();
+        self.storage.clear();
+        self.json_len = 0;
+        self.root_start_bytes = self.budget.recorded;
+    }
+
     /// Writes the struct log of the running step, unless a message it started has written it.
     ///
     /// Invoked on [`Inspector::step_end`].
@@ -420,13 +438,10 @@ impl RawStructLogInspector {
             self.frames.push(None);
             return;
         }
-        if self.frames.is_empty() && message.depth == 0 {
-            // The typed arena replaces its root. The capture limits span the whole transaction.
-            self.logs.clear();
-            self.patches.clear();
-            self.storage.clear();
-            self.json_len = 0;
-            self.root_start_bytes = self.budget.recorded;
+        if self.frames.is_empty() && (message.depth == 0 || self.frame_transaction) {
+            if !self.frame_transaction {
+                self.start_root();
+            }
             self.frames.push(Some(message.depth));
             return;
         }
@@ -467,7 +482,7 @@ impl RawStructLogInspector {
             self.write_log(&step, 0, None, None);
             self.check_budget(interp, false);
         }
-        if self.frames.is_empty() {
+        if self.frames.is_empty() && !self.frame_transaction {
             // Only the completed geth prefix counts against the budget of subsequent roots.
             if !self.budget.exceeded()
                 && self.opts.limit.is_some_and(|limit| self.json_len > limit)
@@ -581,6 +596,21 @@ impl RawStructLogInspector {
 }
 
 impl<T: EvmTypes> Inspector<T> for RawStructLogInspector {
+    fn frame_transaction_start(
+        &mut self,
+        _tx: &Arc<alloy_consensus::TxEip8141>,
+        _gas: &FrameGas,
+        host: &mut T::Host<'_>,
+    ) {
+        self.start_root();
+        self.features = host.version().features;
+        self.frame_transaction = true;
+    }
+
+    fn frame_transaction_end(&mut self, _result: &evm2::TxResult<T>, _host: &mut T::Host<'_>) {
+        self.frame_transaction = false;
+    }
+
     #[inline]
     fn initialize_interp(&mut self, interp: &mut Interpreter<'_, '_, T>) {
         self.features = interp.version().features;

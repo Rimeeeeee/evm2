@@ -312,8 +312,10 @@ impl<'a> GethTraceBuilder<'a> {
         if self.nodes.is_empty() {
             return DefaultFrame { failed, ..Default::default() };
         }
-        // Fetch top-level trace
+        // Fetch top-level trace. Frame receipts can fail even when the transaction is accepted.
         let main_trace_node = &self.nodes[0];
+        let failed = failed
+            || (main_trace_node.trace.frame_transaction_root && main_trace_node.trace.is_error());
 
         let opts =
             GethDefaultTracingOptions { limit: opts.limit.filter(|limit| *limit != 0), ..opts };
