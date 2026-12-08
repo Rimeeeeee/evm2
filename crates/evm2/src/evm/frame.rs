@@ -16,7 +16,7 @@ use alloy_eips::{
     Typed2718,
     eip7906::TxTraceParam,
     eip8141::{FrameMode, FrameStatus},
-    eip8250::{NONCE_MANAGER, nonce_keys_hash, nonce_slot},
+    eip8250::{NONCE_MANAGER, nonce_slot},
 };
 use alloy_primitives::{
     Address, B256, Bytes, KECCAK256_EMPTY, U256,
@@ -45,8 +45,6 @@ pub(crate) struct FrameTransactionRuntime {
     pub(crate) payload: Arc<TxEip8141>,
     pub(crate) signature_hash: B256,
     pub(crate) max_cost: U256,
-    /// Sender account nonce before any transaction frame executes.
-    pub(crate) legacy_nonce: u64,
     pub(crate) current_frame_index: usize,
     pub(crate) resolved_target: Address,
     pub(crate) statuses: Vec<FrameStatus>,
@@ -61,8 +59,6 @@ pub(crate) struct FrameTransactionRuntime {
     state_gas: FrameStateGas,
     /// Assertion snapshot captured on first use in an assertion frame.
     diff: Option<FrameDiff>,
-    /// Canonical nonce-key digest, computed once for the immutable transaction payload.
-    nonce_keys_hash: Option<B256>,
     /// Resolved claims, indexed once so HASCLAIM has constant-time queries.
     claims: HashSet<(U256, U256, U256)>,
 }
@@ -87,12 +83,7 @@ enum FrameStateGasJournalEntry {
 }
 
 impl FrameTransactionRuntime {
-    pub(crate) fn new(
-        payload: Arc<TxEip8141>,
-        signature_hash: B256,
-        max_cost: U256,
-        legacy_nonce: u64,
-    ) -> Self {
+    pub(crate) fn new(payload: Arc<TxEip8141>, signature_hash: B256, max_cost: U256) -> Self {
         let frame_count = payload.frames.len();
         let claims = payload
             .frames
@@ -108,13 +99,11 @@ impl FrameTransactionRuntime {
                 })
             })
             .collect();
-        let nonce_keys_hash = payload.nonce_keys.as_deref().map(nonce_keys_hash);
         Self {
             resolved_target: payload.sender,
             payload,
             signature_hash,
             max_cost,
-            legacy_nonce,
             current_frame_index: 0,
             statuses: Vec::with_capacity(frame_count),
             execution_gas_used: Vec::with_capacity(frame_count),
@@ -124,7 +113,6 @@ impl FrameTransactionRuntime {
             root_approval: None,
             state_gas: FrameStateGas::default(),
             diff: None,
-            nonce_keys_hash,
             claims,
         }
     }
@@ -142,10 +130,6 @@ impl FrameTransactionRuntime {
             9 => U256::from(tx.frames.len()),
             10 => U256::from(self.current_frame_index),
             11 => U256::from(state_left),
-            12 if tx.nonce_keys.is_some() => U256::from(self.legacy_nonce),
-            13 => U256::from(tx.nonce_keys.as_ref()?.len()),
-            14 => U256::from_be_bytes(self.nonce_keys_hash?.0),
-            15 => tx.nonce_keys.as_ref()?.first().copied().unwrap_or_default(),
             _ => return None,
         })
     }
@@ -650,7 +634,7 @@ mod tests {
     use super::*;
     use crate::evm::CacheDB;
     use alloy_eips::eip8141::Frame;
-    use alloy_primitives::{Log, LogData, b256, keccak256};
+    use alloy_primitives::{Log, LogData};
 
     #[test]
     fn claims_match_full_words_and_resolve_the_encoded_zero_message() {
@@ -672,7 +656,6 @@ mod tests {
             }),
             hash,
             U256::ZERO,
-            0,
         );
         let verifier = U256::from_be_bytes(verifier.into_word().0);
         let key = U256::from_be_bytes(key.0);
@@ -690,61 +673,13 @@ mod tests {
         let mut tx = TxEip8141::default();
         tx.fees.max_priority_fee_per_gas = U256::from(7);
         tx.fees.max_fee = U256::MAX;
-        let runtime = FrameTransactionRuntime::new(Arc::new(tx), B256::ZERO, U256::from(19), 0);
+        let runtime = FrameTransactionRuntime::new(Arc::new(tx), B256::ZERO, U256::from(19));
         assert_eq!(runtime.tx_param(U256::from(3), 0), Some(U256::from(7)));
         assert_eq!(runtime.tx_param(U256::from(4), 0), Some(U256::MAX));
-        for removed in [5, 6] {
+        for removed in [5, 6, 12, 13, 14, 15] {
             assert_eq!(runtime.tx_param(U256::from(removed), 0), None);
         }
         assert_eq!(runtime.tx_param(U256::from(7), 0), Some(U256::ZERO));
-    }
-
-    #[test]
-    fn txparam_caches_canonical_nonce_key_hashes_without_collapsing_absent_and_empty_keys() {
-        let mut zero_key_preimage = [0; 64];
-        zero_key_preimage[31] = 1;
-        let keys = (0..16).map(U256::from).collect::<Vec<_>>();
-        let mut max_keys_preimage = [0; 17 * 32];
-        max_keys_preimage[31] = 16;
-        for (index, key) in keys.iter().enumerate() {
-            max_keys_preimage[(index + 1) * 32..(index + 2) * 32]
-                .copy_from_slice(&key.to_be_bytes::<32>());
-        }
-        for (keys, expected) in [
-            (None, None),
-            (
-                Some(alloc::vec![]),
-                Some(b256!("290decd9548b62a8d60345a988386fc84ba6bc95484008f6362f93160ef3e563")),
-            ),
-            (Some(alloc::vec![U256::ZERO]), Some(keccak256(zero_key_preimage))),
-            (
-                Some(alloc::vec![U256::ONE]),
-                Some(b256!("cc69885fda6bcc1a4ace058b4a62bf5e179ea78fd58a1ccd71c22cc9b688792f")),
-            ),
-            (Some(keys), Some(keccak256(max_keys_preimage))),
-        ] {
-            let runtime = FrameTransactionRuntime::new(
-                Arc::new(TxEip8141 { nonce_keys: keys.clone(), ..Default::default() }),
-                B256::ZERO,
-                U256::ZERO,
-                7,
-            );
-            assert_eq!(runtime.nonce_keys_hash, expected);
-            for _ in 0..32 {
-                assert_eq!(
-                    runtime.tx_param(U256::from(14), 0),
-                    expected.map(|hash| U256::from_be_bytes(hash.0))
-                );
-                assert_eq!(
-                    runtime.tx_param(U256::from(13), 0),
-                    keys.as_ref().map(|keys| U256::from(keys.len()))
-                );
-                assert_eq!(
-                    runtime.tx_param(U256::from(15), 0),
-                    keys.as_ref().map(|keys| keys.first().copied().unwrap_or_default())
-                );
-            }
-        }
     }
 
     #[test]
@@ -769,7 +704,6 @@ mod tests {
             }),
             B256::ZERO,
             U256::ZERO,
-            0,
         );
         runtime.approval = FrameApprovalState {
             payer: Some(payer),

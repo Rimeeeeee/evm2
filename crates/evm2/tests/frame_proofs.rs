@@ -353,6 +353,20 @@ fn bogota_rejects_removed_extensions() {
             HandlerError::InvalidFrameTransaction(error)
         );
     }
+    let mut version = *evm.version();
+    version.features.insert(evm2::EvmFeatures::EIP8250);
+    common::set_version(&mut evm, version);
+    let canonical = payload(vec![frame(FrameMode::Verify, SENDER)]);
+    let mut keyed = canonical.clone();
+    keyed.nonce_keys = Some(vec![U256::ONE]);
+    assert_eq!(
+        evm2::ethereum::eip8141::FrameGas::calculate(&keyed, &version),
+        evm2::ethereum::eip8141::FrameGas::calculate(&canonical, &version)
+    );
+    assert_eq!(
+        evm.transact(&recovered(keyed)).unwrap_err(),
+        HandlerError::InvalidFrameTransaction(FrameTransactionError::NoncePayloadMismatch)
+    );
     for selector in 12..=15 {
         let mut tx =
             payload(vec![frame(FrameMode::Verify, SENDER), frame(FrameMode::Sender, VERIFIER)]);

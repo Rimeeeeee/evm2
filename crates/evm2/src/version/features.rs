@@ -259,7 +259,7 @@ evm_features! {
     EIP8141,
     /// Keyed transaction nonces.
     ///
-    /// Default: off; available only to custom EVM configurations.
+    /// Reserved legacy marker. Native v3 frame transactions do not support keyed nonces.
     EIP8250,
     /// Transaction assertion instructions.
     ///

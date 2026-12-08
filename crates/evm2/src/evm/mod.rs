@@ -2416,9 +2416,6 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
     }
 
     fn frame_tx_param(&self, param: Word, state_left: u64) -> Option<Word> {
-        if param >= Word::from(12) && !self.feature(EvmFeatures::EIP8250) {
-            return None;
-        }
         self.frame_tx.as_ref()?.tx_param(param, state_left)
     }
 

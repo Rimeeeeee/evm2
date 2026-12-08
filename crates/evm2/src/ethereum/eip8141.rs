@@ -25,7 +25,6 @@ use alloy_eips::{
         ENTRY_POINT, FRAME_TX_INTRINSIC_COST, FRAME_TX_PER_FRAME_COST, Frame, FrameGasUsed,
         FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES,
     },
-    eip8250::{MAX_NONCE_KEYS, NONCE_MANAGER, nonce_calldata, nonce_slot, validate_nonce_keys},
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
 use core::marker::PhantomData;
@@ -67,8 +66,6 @@ pub struct PreparedFrameTx {
     pub(super) blob_charge: U256,
     /// Amount escrowed at payment approval, bounded by the signed max_fee.
     pub(super) max_cost: U256,
-    /// Legacy account nonce before any frame executes.
-    pub(super) legacy_nonce: u64,
     // Prefix-only memoization; bound to this immutable prepared payload.
     verified_native_proofs: u64,
 }
@@ -107,22 +104,12 @@ impl FrameGas {
     /// Computes gas reservations using the active schedule.
     pub fn calculate(tx: &TxEip8141, version: &Version) -> HandlerResult<Self> {
         let gp = &version.gas_params;
-        let nonce_keys = tx.nonce_keys.as_deref().filter(|_| version.feature(EvmFeatures::EIP8250));
-        let nonce_data = nonce_keys.map(|keys| nonce_calldata(keys, tx.nonce)).unwrap_or_default();
         let sum = |a: u64, b: u64| {
             a.checked_add(b).ok_or(invalid(FrameTransactionError::GasLimitOverflow))
         };
         let mul = |a: u64, b: u64| {
             a.checked_mul(b).ok_or(invalid(FrameTransactionError::GasLimitOverflow))
         };
-        let count = nonce_keys.map_or(0, |keys| keys.len() as u64);
-        let access = mul(
-            count,
-            sum(
-                sum(gp.get(GasId::WarmStorageReadCost), gp.get(GasId::ColdStorageAdditionalCost))?,
-                gp.get(GasId::SstoreSetWithoutLoadCost),
-            )?,
-        )?;
         let value_transfers = tx
             .frames
             .iter()
@@ -130,23 +117,16 @@ impl FrameGas {
             .count() as u64;
         let value_transfer_gas = mul(value_transfers, gp.get(GasId::TxValueCost))?;
         let base = sum(
-            sum(
-                sum(
-                    FRAME_TX_INTRINSIC_COST,
-                    mul(tx.frames.len() as u64, FRAME_TX_PER_FRAME_COST)?,
-                )?,
-                0,
-            )?,
-            sum(value_transfer_gas, access)?,
+            sum(FRAME_TX_INTRINSIC_COST, mul(tx.frames.len() as u64, FRAME_TX_PER_FRAME_COST)?)?,
+            value_transfer_gas,
         )?;
-        let mut fields =
-            core::iter::once(nonce_data.as_slice()).chain(tx.frames.iter().map(|frame| {
-                if frame.mode == FrameMode::Proof {
-                    &frame.data[..frame.data.len().min(64)]
-                } else {
-                    frame.data.as_ref()
-                }
-            }));
+        let mut fields = tx.frames.iter().map(|frame| {
+            if frame.mode == FrameMode::Proof {
+                &frame.data[..frame.data.len().min(64)]
+            } else {
+                frame.data.as_ref()
+            }
+        });
         let (tokens, floor_tokens) = fields.try_fold((0, 0), |(tokens, floor), bytes| {
             let (data_tokens, floor_tokens) = gp
                 .checked_tx_calldata_tokens(bytes)
@@ -245,23 +225,12 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
             max: host.version().max_blobs_per_tx,
         });
     }
-    let keyed_nonces = host.feature(EvmFeatures::EIP8250);
-    if tx.nonce == u64::MAX
-        && !(keyed_nonces && tx.nonce_keys.as_ref().is_some_and(|keys| !keys.is_empty()))
-    {
+    if tx.nonce == u64::MAX {
         return Err(HandlerError::NonceOverflow);
     }
-    if !keyed_nonces && tx.nonce_keys.as_ref().is_some_and(|keys| !keys.is_empty()) {
+    // The v3 envelope reserves an empty list, including in custom EVM configurations.
+    if tx.nonce_keys.as_ref().is_some_and(|keys| !keys.is_empty()) {
         return Err(invalid(FrameTransactionError::NoncePayloadMismatch));
-    }
-    if let Some(keys) = &tx.nonce_keys {
-        validate_nonce_keys(keys).map_err(|_| {
-            invalid(if keys.len() > MAX_NONCE_KEYS {
-                FrameTransactionError::TooManyNonceKeys
-            } else {
-                FrameTransactionError::NonceKeysNotIncreasing
-            })
-        })?;
     }
     if tx.frames.is_empty() || tx.frames.len() > MAX_FRAMES {
         return Err(invalid(FrameTransactionError::InvalidFrameCount));
@@ -284,23 +253,12 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
     let signature_hash = tx.signature_hash();
     let verified_native_proofs =
         if precheck_native_proofs { verify_native_proofs(host, tx, signature_hash)? } else { 0 };
-    if host.feature(EvmFeatures::NONCE_CHECK)
-        && let Some(keys) = tx.nonce_keys.as_deref().filter(|keys| !keys.is_empty())
-    {
-        for key in keys {
-            if host.state.storage(&NONCE_MANAGER)?.into_slot(nonce_slot(tx.sender, *key))?.current()
-                != U256::from(if tx.nonce == u64::MAX { 0 } else { tx.nonce })
-            {
-                return Err(invalid(FrameTransactionError::NonceSequenceMismatch));
-            }
-        }
-    } else if host.feature(EvmFeatures::NONCE_CHECK) {
+    if host.feature(EvmFeatures::NONCE_CHECK) {
         let expected = host.state.account(&tx.sender)?.nonce();
         if expected != tx.nonce {
             return Err(HandlerError::InvalidNonce { expected, got: tx.nonce });
         }
     }
-    let legacy_nonce = host.state.account(&tx.sender)?.nonce();
     let prepared = PreparedFrameTx {
         payload: Arc::new(tx.clone()),
         signature_hash,
@@ -309,7 +267,6 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         base_fee,
         blob_charge,
         max_cost,
-        legacy_nonce,
         verified_native_proofs,
     };
     H::before_frame_execution(host, req.envelope, &prepared)?;
@@ -462,12 +419,8 @@ fn execute_frames<T: EvmTypes>(
             .collect(),
         ..TxEnv::<T>::default()
     };
-    host.frame_tx = Some(FrameTransactionRuntime::new(
-        tx.clone(),
-        prepared.signature_hash,
-        prepared.max_cost,
-        prepared.legacy_nonce,
-    ));
+    host.frame_tx =
+        Some(FrameTransactionRuntime::new(tx.clone(), prepared.signature_hash, prepared.max_cost));
     host.inspect_frame(|inspector, host| {
         inspector.frame_transaction_start(tx, &prepared.gas, host)
     });
