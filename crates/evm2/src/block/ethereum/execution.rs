@@ -2,12 +2,13 @@
 
 use super::dao_fork;
 use crate::{
-    AnyError, Evm, EvmTypes, SpecId, TxResult, TxResultWithState, TxStateChanges,
+    AnyError, Evm, EvmFeatures, EvmTypes, SpecId, TxResult, TxResultWithState, TxStateChanges,
     block::{
         BlockExecutionError, BlockState, BlockValidationError, CommitChanges,
         InternalBlockExecutionError, InvalidTxError, StateUpdate, map_database_error,
         map_handler_error,
     },
+    ethereum::eip8141::FrameGasReservation,
     evm::{
         AccountChangeRef, AccountInfo, BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_REQUEST_ADDRESS,
         BUILDER_EXIT_REQUEST_ADDRESS, CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS,
@@ -122,7 +123,9 @@ impl TryFrom<HandlerError> for EthInvalidTxError {
             | HandlerError::EmptyBlobs
             | HandlerError::TooManyBlobs { .. }
             | HandlerError::BlobVersionNotSupported
-            | HandlerError::PriorityFeeGreaterThanMaxFee => Ok(Self(error)),
+            | HandlerError::PriorityFeeGreaterThanMaxFee
+            | HandlerError::InvalidFrameTransaction(_)
+            | HandlerError::FrameFeeBudgetTooLow { .. } => Ok(Self(error)),
         }
     }
 }
@@ -184,8 +187,31 @@ pub fn execute_transaction_with_condition<T: EvmTypes>(
 where
     T::Tx: Typed2718,
 {
+    execute_transaction_with_frame_gas(
+        evm,
+        block_state,
+        stream_state,
+        on_state_update,
+        transaction,
+        None,
+        commit,
+    )
+}
+
+pub(super) fn execute_transaction_with_frame_gas<T: EvmTypes>(
+    evm: &mut Evm<'_, T>,
+    block_state: &mut BlockState,
+    stream_state: bool,
+    on_state_update: &mut impl FnMut(StateUpdate),
+    transaction: &Recovered<T::Tx>,
+    frame_gas: Option<FrameGasReservation<'_>>,
+    commit: impl FnOnce(&TxResult<T>, TxStateChanges<'_>) -> CommitChanges,
+) -> Result<Option<TxResult<T>>, HandlerError>
+where
+    T::Tx: Typed2718,
+{
     let mut update = StateUpdate::default();
-    let result = evm.transact(transaction).map(|executed| {
+    let result = evm.transact_with_frame_gas(transaction, frame_gas).map(|executed| {
         if commit(executed.result(), executed.changes()).should_commit() {
             for changes in executed.account_changes() {
                 block_state.commit_account_changes(changes, stream_state.then_some(&mut update));
@@ -268,6 +294,7 @@ pub fn pre_execution_system_call_state_changes<T: EvmTypes>(
     context: BlockExecutionContext<'_>,
 ) -> Result<(), BlockExecutionError> {
     let system_calls = context.system_calls;
+    let mut calls = Vec::with_capacity(2);
 
     if spec_id.enables(SpecId::CANCUN) {
         let parent_beacon_block_root = system_calls
@@ -282,28 +309,15 @@ pub fn pre_execution_system_call_state_changes<T: EvmTypes>(
                 .into());
             }
         } else {
-            let _ = execute_system_call(
-                evm,
-                block_state,
-                stream_state,
-                on_state_update,
-                BEACON_ROOTS_ADDRESS,
-                parent_beacon_block_root.0.into(),
-            )?;
+            calls.push(SystemTx::new(BEACON_ROOTS_ADDRESS, parent_beacon_block_root.0.into()));
         }
     }
 
     if spec_id.enables(SpecId::PRAGUE) && block_number != 0 {
-        let _ = execute_system_call(
-            evm,
-            block_state,
-            stream_state,
-            on_state_update,
-            HISTORY_STORAGE_ADDRESS,
-            system_calls.parent_hash.0.into(),
-        )?;
+        calls.push(SystemTx::new(HISTORY_STORAGE_ADDRESS, system_calls.parent_hash.0.into()));
     }
 
+    execute_system_calls(evm, block_state, stream_state, on_state_update, &calls)?;
     Ok(())
 }
 
@@ -389,79 +403,70 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
     if !spec_id.enables(SpecId::PRAGUE) {
         return Ok(());
     }
-
-    let withdrawal_requests = execute_system_call(
-        evm,
-        block_state,
-        stream_state,
-        on_state_update,
-        WITHDRAWAL_REQUEST_ADDRESS,
-        Bytes::new(),
-    )?;
-    requests.push_request_with_type(
-        WITHDRAWAL_REQUEST_TYPE,
-        withdrawal_requests.output.iter().copied(),
-    );
-
-    let consolidation_requests = execute_system_call(
-        evm,
-        block_state,
-        stream_state,
-        on_state_update,
-        CONSOLIDATION_REQUEST_ADDRESS,
-        Bytes::new(),
-    )?;
-    requests.push_request_with_type(
-        CONSOLIDATION_REQUEST_TYPE,
-        consolidation_requests.output.iter().copied(),
-    );
-
+    let mut calls = alloc::vec![
+        SystemTx::new(WITHDRAWAL_REQUEST_ADDRESS, Bytes::new()),
+        SystemTx::new(CONSOLIDATION_REQUEST_ADDRESS, Bytes::new()),
+    ];
     if spec_id.enables(SpecId::AMSTERDAM) {
-        let builder_deposit_requests = execute_system_call(
-            evm,
-            block_state,
-            stream_state,
-            on_state_update,
-            BUILDER_DEPOSIT_REQUEST_ADDRESS,
-            Bytes::new(),
-        )?;
-        requests.push_request_with_type(
-            BUILDER_DEPOSIT_REQUEST_TYPE,
-            builder_deposit_requests.output.iter().copied(),
-        );
-
-        let builder_exit_requests = execute_system_call(
-            evm,
-            block_state,
-            stream_state,
-            on_state_update,
-            BUILDER_EXIT_REQUEST_ADDRESS,
-            Bytes::new(),
-        )?;
-        requests.push_request_with_type(
-            BUILDER_EXIT_REQUEST_TYPE,
-            builder_exit_requests.output.iter().copied(),
-        );
+        calls.push(SystemTx::new(BUILDER_DEPOSIT_REQUEST_ADDRESS, Bytes::new()));
+        calls.push(SystemTx::new(BUILDER_EXIT_REQUEST_ADDRESS, Bytes::new()));
+    }
+    let results = execute_system_calls(evm, block_state, stream_state, on_state_update, &calls)?;
+    for (result, request_type) in results.into_iter().zip([
+        WITHDRAWAL_REQUEST_TYPE,
+        CONSOLIDATION_REQUEST_TYPE,
+        BUILDER_DEPOSIT_REQUEST_TYPE,
+        BUILDER_EXIT_REQUEST_TYPE,
+    ]) {
+        requests.push_request_with_type(request_type, result.output);
     }
 
     Ok(())
 }
 
-fn execute_system_call<T: EvmTypes>(
+fn execute_system_calls<T: EvmTypes>(
     evm: &mut Evm<'_, T>,
     block_state: &mut BlockState,
     stream_state: bool,
     on_state_update: &mut impl FnMut(StateUpdate),
+    calls: &[SystemTx],
+) -> Result<Vec<TxResult<T>>, BlockExecutionError> {
+    if evm.feature(EvmFeatures::EIP8298) {
+        let (results, executed) =
+            evm.system_call_group(calls.iter().cloned()).map_err(map_handler_error)?;
+        for (call, result) in calls.iter().zip(&results) {
+            validate_system_call(call.system_contract_address, result)?;
+        }
+        let outcome = executed.detach();
+        let _ =
+            commit_detached_transaction(evm, block_state, stream_state, on_state_update, outcome);
+        Ok(results)
+    } else {
+        calls
+            .iter()
+            .map(|call| {
+                let executed = evm.system_call(call.clone()).map_err(map_handler_error)?;
+                validate_system_call(call.system_contract_address, executed.result())?;
+                let outcome = executed.detach();
+                Ok(commit_detached_transaction(
+                    evm,
+                    block_state,
+                    stream_state,
+                    on_state_update,
+                    outcome,
+                ))
+            })
+            .collect()
+    }
+}
+
+fn validate_system_call<T: EvmTypes>(
     address: Address,
-    data: Bytes,
-) -> Result<TxResult<T>, BlockExecutionError> {
-    let executed = evm.system_call(SystemTx::new(address, data)).map_err(map_handler_error)?;
+    result: &TxResult<T>,
+) -> Result<(), BlockExecutionError> {
     // History and beacon-root calls accept reverts and halts, unlike request-producing calls.
-    if !executed.result().is_success()
-        && !matches!(address, BEACON_ROOTS_ADDRESS | HISTORY_STORAGE_ADDRESS)
-    {
-        let reason = executed.result().stop;
-        let _ = executed.discard();
+    if !result.is_success() && !matches!(address, BEACON_ROOTS_ADDRESS | HISTORY_STORAGE_ADDRESS) {
+        let reason = result.stop;
         return Err(match address {
             WITHDRAWAL_REQUEST_ADDRESS => BlockValidationError::WithdrawalRequestsContractCall {
                 message: alloc::format!("{reason:?}"),
@@ -475,8 +480,7 @@ fn execute_system_call<T: EvmTypes>(
         }
         .into());
     }
-    let outcome = executed.detach();
-    Ok(commit_detached_transaction(evm, block_state, stream_state, on_state_update, outcome))
+    Ok(())
 }
 
 fn commit_state_changes<T: EvmTypes>(

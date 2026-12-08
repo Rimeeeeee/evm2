@@ -148,6 +148,56 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     /// registry handler to execute system-call semantics and return the outcome to the outer
     /// transaction lifecycle for finalization.
     pub fn execute_system_call(&mut self, tx: SystemTx) -> HandlerResult<TxResult<T>> {
+        self.execute_system_call_frame(tx)
+    }
+
+    /// Executes protocol calls at one block access index, finalizing their shared state once.
+    ///
+    /// Each call has its own gas and revert scope. Code adoption is applied after each call;
+    /// creation identity and SELFDESTRUCT deletion follow one transaction lifetime (EIP-8298).
+    pub fn system_call_group(
+        &mut self,
+        txs: impl IntoIterator<Item = SystemTx>,
+    ) -> HandlerResult<(Vec<TxResult<T>>, ExecutedTx<'_, 'a, T>)> {
+        assert!(!self.running, "system-call groups cannot interrupt active execution");
+        let results = {
+            let mut execution = self.enter_execution();
+            execution.discard_on_drop = true;
+            let results = if execution.evm.inspect_system_calls {
+                execution.evm.execute_system_calls(txs)
+            } else {
+                let inspector = execution.evm.inspector.take();
+                let mut guard =
+                    DropGuard::new((&mut *execution.evm, inspector), |(evm, inspector)| {
+                        evm.inspector = inspector
+                    });
+                guard.0.execute_system_calls(txs)
+            }?;
+            execution.discard_on_drop = false;
+            results
+        };
+        let executed = self.finish_executed_tx(TxResultExt {
+            status: results.iter().all(TxResultExt::is_success),
+            ..TxResultExt::default()
+        })?;
+        Ok((results, executed))
+    }
+
+    fn execute_system_calls(
+        &mut self,
+        txs: impl IntoIterator<Item = SystemTx>,
+    ) -> HandlerResult<Vec<TxResult<T>>> {
+        txs.into_iter()
+            .map(|tx| {
+                let result = self.execute_system_call_frame(tx)?;
+                self.state.clear_transient_storage();
+                Ok(result)
+            })
+            .collect()
+    }
+
+    /// Runs the top-level call of a system transaction.
+    fn execute_system_call_frame(&mut self, tx: SystemTx) -> HandlerResult<TxResult<T>> {
         let SystemTx { caller, system_contract_address, data, gas_limit, .. } = tx;
         self.state.prewarm(&system_contract_address);
         self.tx_env = TxEnvExt {
@@ -271,8 +321,163 @@ mod tests {
         registry::{HandlerError, TxRegistry},
         utils::address_to_word,
     };
+    use alloc::vec;
+    use alloy_primitives::{KECCAK256_EMPTY, keccak256};
 
     type TestEvm = Evm<'static, BaseEvmTypes>;
+
+    #[test]
+    fn system_call_group_defers_selfdestruct_and_can_be_discarded() {
+        let factory = Address::repeat_byte(0x41);
+        let observer = Address::repeat_byte(0x42);
+        let initcode = [
+            op::PUSH2,
+            op::PUSH0,
+            op::SELFDESTRUCT,
+            op::PUSH0,
+            op::MSTORE,
+            op::PUSH1,
+            2,
+            op::PUSH1,
+            30,
+            op::RETURN,
+        ];
+        let created = factory.create2([0; 32], keccak256(initcode));
+        let mut factory_code = vec![op::PUSH10];
+        factory_code.extend_from_slice(&initcode);
+        factory_code.extend_from_slice(&[
+            op::PUSH0,
+            op::MSTORE,
+            op::PUSH0,
+            op::PUSH1,
+            10,
+            op::PUSH1,
+            22,
+            op::PUSH0,
+            op::CREATE2,
+            op::POP,
+            op::STOP,
+        ]);
+        let mut observer_code = vec![op::PUSH20];
+        observer_code.extend_from_slice(created.as_slice());
+        observer_code.extend_from_slice(&[op::EXTCODESIZE, op::PUSH0, op::SSTORE]);
+        for commit in [false, true] {
+            let mut db = InMemoryDB::default();
+            for (address, code) in [(factory, &factory_code), (observer, &observer_code)] {
+                db.insert_account_info(
+                    &address,
+                    AccountInfo::default()
+                        .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+                );
+            }
+            let mut evm = TestEvm::new(
+                SpecId::BOGOTA,
+                BlockEnvExt::default(),
+                TxRegistry::new(),
+                db,
+                Precompiles::base(SpecId::BOGOTA),
+            );
+            let (results, executed) = evm
+                .system_call_group(
+                    [factory, created, observer]
+                        .map(|address| SystemTx::new(address, Bytes::new())),
+                )
+                .unwrap();
+            assert!(results.iter().all(TxResultExt::is_success));
+            // The third call still saw the destroyed account's two-byte runtime.
+            assert_eq!(
+                executed.changes().account_changes_for(&observer).unwrap().storage.slots
+                    [&U256::ZERO]
+                    .value
+                    .current,
+                U256::from(2)
+            );
+            if commit {
+                let _ = executed.commit();
+            } else {
+                let _ = executed.discard();
+            }
+            assert!(!evm.state.account(&created).unwrap().exists());
+            assert_eq!(
+                evm.state.storage_slot_untracked(&observer, &U256::ZERO).unwrap(),
+                U256::from(if commit { 2 } else { 0 })
+            );
+        }
+    }
+
+    #[test]
+    fn system_call_rejects_setcodefrom_source_created_by_earlier_system_call() {
+        // EIP-8298 treats the system calls at one block access index as one transaction.
+        // An account created by one of them counts as created in each of them.
+        //
+        // Fixture state:
+        //
+        //     factory : CREATE2 deploys a one-byte STOP contract at a fixed address
+        //     adopter : SETCODEFROM(that address), then stores the pushed result in slot 0
+        let factory = Address::repeat_byte(0x41);
+        let adopter = Address::repeat_byte(0x42);
+        // Initcode returning one zero byte of memory, so the runtime code is a single STOP.
+        let initcode = [op::PUSH1, 1, op::PUSH1, 0, op::RETURN];
+        let created = factory.create2([0; 32], keccak256(initcode));
+        // The initcode sits right-aligned in the first memory word, at offset 32 - 5 = 27.
+        let mut factory_code = vec![op::PUSH5];
+        factory_code.extend_from_slice(&initcode);
+        factory_code.extend_from_slice(&[op::PUSH1, 0, op::MSTORE]);
+        // CREATE2(value 0, offset 27, size 5, salt 0), pushed salt first.
+        factory_code.extend_from_slice(&[op::PUSH1, 0, op::PUSH1, 5, op::PUSH1, 27, op::PUSH1, 0]);
+        factory_code.extend_from_slice(&[op::CREATE2, op::POP, op::STOP]);
+        let mut adopter_code = vec![op::PUSH20];
+        adopter_code.extend_from_slice(created.as_slice());
+        adopter_code.extend_from_slice(&[op::SETCODEFROM, op::PUSH1, 0, op::SSTORE, op::STOP]);
+
+        // Two system calls, with or without a new index between them:
+        //
+        //     same index : [create source, adopt source] -> source counts as created -> push 0
+        //     next index : [create source] | [adopt source] -> source is deployed code -> push 1
+        for same_index in [true, false] {
+            let mut database = InMemoryDB::default();
+            for (address, code) in [(factory, &factory_code), (adopter, &adopter_code)] {
+                let code = Bytecode::new_legacy(Bytes::copy_from_slice(code));
+                database.insert_account_info(&address, AccountInfo::default().with_code(code));
+            }
+            let mut evm = TestEvm::new(
+                SpecId::BOGOTA,
+                BlockEnvExt::default(),
+                TxRegistry::new(),
+                database,
+                Precompiles::base(SpecId::BOGOTA),
+            );
+
+            if same_index {
+                let (results, executed) = evm
+                    .system_call_group([
+                        SystemTx::new(factory, Bytes::new()),
+                        SystemTx::new(adopter, Bytes::new()),
+                    ])
+                    .unwrap();
+                assert!(results.iter().all(TxResultExt::is_success));
+                let _ = executed.commit();
+            } else {
+                assert!(
+                    evm.system_call(SystemTx::new(factory, Bytes::new()))
+                        .unwrap()
+                        .commit()
+                        .is_success()
+                );
+                assert!(
+                    evm.system_call(SystemTx::new(adopter, Bytes::new()))
+                        .unwrap()
+                        .commit()
+                        .is_success()
+                );
+            }
+            // The source exists as deployed code in both cases.
+            assert_ne!(evm.state.account(&created).unwrap().code_hash(), KECCAK256_EMPTY);
+            // Slot 0 holds what SETCODEFROM pushed.
+            let pushed = evm.state.storage_slot_untracked(&adopter, &U256::ZERO).unwrap();
+            assert_eq!(pushed, U256::from(!same_index), "same index: {same_index}");
+        }
+    }
 
     #[test]
     fn system_call_uses_system_sender_without_fee_accounting() {
@@ -472,6 +677,28 @@ mod tests {
         let error = result.map(ExecutedTx::discard).unwrap_err();
         let HandlerError::Fatal(error) = error else { panic!("expected fatal precompile error") };
         assert!(error.downcast_ref::<TestPrecompileError>().is_some());
+
+        let writer = Address::repeat_byte(0x44);
+        evm.overlay_db_mut().insert_account_info(
+            &writer,
+            AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[
+                op::PUSH1,
+                1,
+                op::PUSH0,
+                op::SSTORE,
+            ]))),
+        );
+        evm.set_inspector(CountingInspector::default());
+        let error = evm
+            .system_call_group(
+                [writer, FATAL_PRECOMPILE_ADDRESS]
+                    .map(|address| SystemTx::new(address, Bytes::new())),
+            )
+            .map(|(_, executed)| executed.discard())
+            .unwrap_err();
+        assert!(matches!(error, HandlerError::Fatal(_)));
+        assert_eq!(evm.state.storage_slot_untracked(&writer, &U256::ZERO).unwrap(), U256::ZERO);
+        assert_eq!(evm.clear_inspector_as::<CountingInspector>().unwrap().calls, 0);
     }
 
     #[rstest::rstest]

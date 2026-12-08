@@ -108,7 +108,13 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
         if delegated_account.is_cold {
             cost += additional_cold_cost;
         }
-        code = delegated_account.code;
+        code = if features.contains(EvmFeatures::EIP8141)
+            && alloy_eips::eip8141::is_protocol_verifier(delegated_address)
+        {
+            Bytecode::default()
+        } else {
+            delegated_account.code
+        };
         code_address = delegated_address;
     }
     let mut new_account_state_gas = 0;
@@ -555,6 +561,21 @@ pub fn create_with<T: EvmTypesHost>(
 }
 
 #[instruction(dynamic_gas)]
+pub fn setcodefrom(cx: _, [source]: [Word]) -> Result<out> {
+    require_non_staticcall(cx.state)?;
+    let message = cx.state.message();
+    cx.state.host().check_code_adoption(message).map_err(|error| cx.state.fail(error))?;
+    let source = source.to_address();
+    let destination = cx.state.message().destination;
+    let adopted = cx
+        .state
+        .host()
+        .set_code_from(&destination, &source, cx.gas)
+        .map_err(|error| cx.state.fail(error))?;
+    out.write(Word::from(adopted));
+}
+
+#[instruction(dynamic_gas)]
 pub fn selfdestruct(cx: _, [target]: [Word]) -> Result {
     require_non_staticcall(cx.state)?;
     let target = target.to_address();
@@ -577,7 +598,7 @@ pub fn selfdestruct(cx: _, [target]: [Word]) -> Result {
     if should_charge_topup && cx.state.feature(EvmFeatures::EIP8037) {
         cx.gas.spend_state(cx.state.gas_params().new_account_state_gas())?;
     }
-    if !res.previously_destroyed {
+    if !res.previously_destroyed && !cx.state.feature(EvmFeatures::EIP4758) {
         cx.gas.record_refund(cx.state.gas_params().get(GasId::SelfdestructRefund) as i64);
     }
     cx.state.inspect_selfdestruct(destination, &target, &res.value);
