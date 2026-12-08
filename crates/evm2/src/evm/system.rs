@@ -59,6 +59,18 @@ pub const BUILDER_DEPOSIT_REQUEST_ADDRESS: Address =
 pub const BUILDER_EXIT_REQUEST_ADDRESS: Address =
     address!("0x000064D678505AD48F8CCB093BC65613800E8282");
 
+/// EIP-8483 validator PQ registration contract address (provisional).
+///
+/// Matches execution-specs at `125ebfd7f1801e2b6d9ca3a5f3928ff56dd05fb1`.
+pub const VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
+    address!("0x0000cb477fCdAFcE22307A89f990BFF8f87795Aa");
+
+/// EIP-8483 builder PQ registration contract address (provisional).
+///
+/// Matches execution-specs at `125ebfd7f1801e2b6d9ca3a5f3928ff56dd05fb1`.
+pub const BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
+    address!("0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3");
+
 /// System transaction input for [`Evm::system_call`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemTx {

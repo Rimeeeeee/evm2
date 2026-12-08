@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    execution::{BUILDER_PQ_REGISTRATION_REQUEST_TYPE, VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE},
+    *,
+};
 use crate::{
     BaseEvmTypes, ExecutionConfig, Precompiles, SpecId, Version,
     block::BlockExecutionError,
@@ -7,12 +10,14 @@ use crate::{
     ethereum::ethereum_tx_registry,
     evm::{
         AccountInfo, BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_REQUEST_ADDRESS,
-        BUILDER_EXIT_REQUEST_ADDRESS, CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS,
-        InMemoryDB, WITHDRAWAL_REQUEST_ADDRESS,
+        BUILDER_EXIT_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+        CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS, InMemoryDB,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, WITHDRAWAL_REQUEST_ADDRESS,
     },
+    interpreter::opcode::op,
     utils::b256_to_word,
 };
-use alloc::vec;
+use alloc::{string::ToString, vec};
 use alloy_consensus::{
     SignableTransaction, TxEip8141, TxLegacy, constants::ETH_TO_WEI, transaction::Recovered,
 };
@@ -43,6 +48,14 @@ fn database() -> InMemoryDB {
     ] {
         let code = Bytecode::new_legacy(code.clone());
         database.insert_account_info(&address, AccountInfo::default().with_code(code));
+    }
+    for address in
+        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+    {
+        database.insert_account_info(
+            &address,
+            AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0x00]))),
+        );
     }
     database
 }
@@ -364,4 +377,249 @@ fn block_execution_preserves_frame_receipt_payload() {
     assert_eq!(receipt.cumulative_gas_used, gas.tx_gas_used());
     assert_eq!(receipt.frame_receipts.len(), 1);
     assert_eq!(receipt.frame_receipts[0].status, FrameStatus::Success);
+}
+
+#[test]
+fn pq_registration_calls_are_bogota_only() {
+    for spec in [SpecId::AMSTERDAM, SpecId::BOGOTA] {
+        let mut database = database();
+        for (address, value) in [
+            (BUILDER_DEPOSIT_REQUEST_ADDRESS, 3),
+            (BUILDER_EXIT_REQUEST_ADDRESS, 4),
+            (VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, 5),
+            (BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, 6),
+        ] {
+            let code = Bytecode::new_legacy(Bytes::from(vec![
+                op::PUSH1,
+                value,
+                op::PUSH0,
+                op::MSTORE8,
+                op::PUSH1,
+                1,
+                op::PUSH0,
+                op::RETURN,
+            ]));
+            database.insert_account_info(&address, AccountInfo::default().with_code(code));
+        }
+        let evm = evm_with(spec, 0, database);
+        let executor =
+            EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+        let output = executor.finish().unwrap();
+        let expected = if spec == SpecId::BOGOTA { 6 } else { 4 };
+        assert_eq!(output.result.requests.len(), expected - 2);
+        for (request, value) in output.result.requests.iter().zip(3..=expected as u8) {
+            assert_eq!(request.as_ref(), &[value, value]);
+        }
+        assert_eq!(output.result.gas_used, 0);
+        assert!(output.result.receipts.is_empty());
+    }
+}
+
+#[test]
+fn pq_registration_requires_contract_code() {
+    for address in
+        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+    {
+        for present in [false, true] {
+            let mut database = database();
+            for contract in
+                [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+            {
+                if contract != address {
+                    database.insert_account_info(
+                        &contract,
+                        AccountInfo::default()
+                            .with_code(Bytecode::new_legacy(Bytes::from_static(&[op::STOP]))),
+                    );
+                }
+            }
+            database.insert_account_info(&address, AccountInfo::default());
+            if present {
+                database.insert_account_info(&address, AccountInfo::default().with_nonce(1));
+            }
+            let evm = evm_with(SpecId::BOGOTA, 30_000_000, database);
+            let executor =
+                EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+            let error = executor.finish().unwrap_err();
+            assert!(matches!(error,
+                BlockExecutionError::Validation(BlockValidationError::MissingPqRegistrationContractCode { address: missing })
+                if missing == address
+            ));
+        }
+    }
+}
+
+#[test]
+fn pq_registration_rejects_reverts_halts_and_out_of_gas() {
+    for address in
+        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+    {
+        for (code, reason) in [
+            (Bytes::from_static(&[op::PUSH0, op::PUSH0, op::REVERT]), "Revert"),
+            (Bytes::from_static(&[op::INVALID]), "InvalidFEOpcode"),
+            (Bytes::from_static(&[op::JUMPDEST, op::PUSH0, op::JUMP]), "OutOfGas"),
+        ] {
+            let mut database = database();
+            for contract in
+                [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+            {
+                database.insert_account_info(
+                    &contract,
+                    AccountInfo::default().with_code(Bytecode::new_legacy(
+                        if contract == address {
+                            code.clone()
+                        } else {
+                            Bytes::from_static(&[op::STOP])
+                        },
+                    )),
+                );
+            }
+            let evm = evm_with(SpecId::BOGOTA, 30_000_000, database);
+            let executor =
+                EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+            let error = executor.finish().unwrap_err();
+            let BlockExecutionError::Validation(error) = error else {
+                panic!("expected validation error")
+            };
+            assert_eq!(
+                error.to_string(),
+                alloc::format!("EVM system call to {address} failed: {reason}")
+            );
+        }
+    }
+}
+
+#[test]
+fn pq_registration_checks_overlay_code_and_omits_empty_requests() {
+    let evm = evm_with(SpecId::BOGOTA, 0, InMemoryDB::default());
+    let mut executor =
+        EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+    // Simulate contracts deployed by an earlier accepted transaction, absent in the backing DB.
+    for address in
+        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+    {
+        executor.evm.overlay_db_mut().insert_account_info(
+            &address,
+            AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[op::STOP]))),
+        );
+    }
+    let output = executor.finish().unwrap();
+    assert!(output.result.requests.is_empty());
+    assert_eq!(output.result.gas_used, 0);
+}
+
+#[test]
+fn pq_registration_system_call_context() {
+    let mut database = database();
+    let code = Bytecode::new_legacy(Bytes::from(vec![
+        op::GAS,
+        op::PUSH0,
+        op::MSTORE,
+        op::CALLER,
+        op::PUSH1,
+        32,
+        op::MSTORE,
+        op::ORIGIN,
+        op::PUSH1,
+        64,
+        op::MSTORE,
+        op::CALLVALUE,
+        op::PUSH1,
+        96,
+        op::MSTORE,
+        op::CALLDATASIZE,
+        op::PUSH1,
+        128,
+        op::MSTORE,
+        op::PUSH1,
+        160,
+        op::PUSH0,
+        op::RETURN,
+    ]));
+    for address in
+        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+    {
+        database.insert_account_info(&address, AccountInfo::default().with_code(code.clone()));
+    }
+    let evm = evm_with(SpecId::BOGOTA, 0, database);
+    let executor = EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+    let output = executor.finish().unwrap();
+    assert_eq!(output.result.requests.len(), 2);
+    for (request, kind) in output
+        .result
+        .requests
+        .iter()
+        .zip([VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, BUILDER_PQ_REGISTRATION_REQUEST_TYPE])
+    {
+        assert_eq!(request[0], kind);
+        assert_eq!(request.len(), 161);
+        assert_eq!(
+            U256::from_be_slice(&request[1..33]),
+            U256::from(crate::evm::SYSTEM_CALL_GAS_LIMIT - 2)
+        );
+        assert_eq!(
+            U256::from_be_slice(&request[33..65]),
+            U256::from_be_slice(crate::evm::SYSTEM_ADDRESS.as_slice())
+        );
+        assert_eq!(&request[33..65], &request[65..97]);
+        assert_eq!(&request[97..], &[0; 64]);
+    }
+    assert_eq!(output.result.gas_used, 0);
+    assert!(output.result.receipts.is_empty());
+    assert!(output.state.account(&crate::evm::SYSTEM_ADDRESS).is_none());
+    assert!(output.state.account(&BENEFICIARY).is_none());
+}
+
+#[test]
+fn pq_registration_clears_transient_storage_between_calls() {
+    let mut database = database();
+    // Transient storage is fresh for each system call, including calls in the EIP-8298 group.
+    let validator = Bytecode::new_legacy(Bytes::from(vec![
+        op::CALLDATASIZE,
+        op::PUSH1,
+        9,
+        op::JUMPI,
+        op::PUSH1,
+        7,
+        op::PUSH0,
+        op::TSTORE,
+        op::STOP,
+        op::JUMPDEST,
+        op::PUSH0,
+        op::TLOAD,
+        op::PUSH0,
+        op::MSTORE,
+        op::PUSH1,
+        32,
+        op::PUSH0,
+        op::RETURN,
+    ]));
+    let mut builder = vec![op::PUSH1, 32, op::PUSH1, 32, op::PUSH1, 1, op::PUSH0, op::PUSH20];
+    builder.extend_from_slice(VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS.as_slice());
+    builder.extend_from_slice(&[
+        op::GAS,
+        op::STATICCALL,
+        op::PUSH0,
+        op::MSTORE,
+        op::PUSH1,
+        64,
+        op::PUSH0,
+        op::RETURN,
+    ]);
+    database.insert_account_info(
+        &VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS,
+        AccountInfo::default().with_code(validator),
+    );
+    database.insert_account_info(
+        &BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+        AccountInfo::default().with_code(Bytecode::new_legacy(builder.into())),
+    );
+    let evm = evm_with(SpecId::BOGOTA, 0, database);
+    let executor = EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+    let output = executor.finish().unwrap();
+    assert_eq!(output.result.requests.len(), 1);
+    assert_eq!(output.result.requests[0][0], BUILDER_PQ_REGISTRATION_REQUEST_TYPE);
+    assert_eq!(output.result.requests[0].len(), 65);
+    assert_eq!(U256::from_be_slice(&output.result.requests[0][1..33]), U256::ONE);
+    assert_eq!(U256::from_be_slice(&output.result.requests[0][33..]), U256::ZERO);
 }
