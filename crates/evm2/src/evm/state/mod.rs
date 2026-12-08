@@ -592,7 +592,7 @@ impl<'a> State<'a> {
         }
         clear_bounded(accounts);
         clear_bounded(transient_storage);
-        self.pending_code.clear();
+        clear_bounded(&mut self.pending_code);
         prewarm_set.clear();
         journal.clear();
         logs.clear();

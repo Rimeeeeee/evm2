@@ -206,6 +206,9 @@ fn intrinsic_reservation_matches_locked_shared_schedule() {
     version.gas_params.set(evm2::version::GasId::TxTokenCost, 1);
     version.gas_params.set(evm2::version::GasId::TxFloorCostPerToken, 16);
     version.gas_params.set(evm2::version::GasId::TxFloorZeroByteMultiplier, 4);
+    let mut omitted = tx.clone();
+    omitted.nonce_keys = None;
+    assert_eq!(FrameGas::calculate(&tx, &version), FrameGas::calculate(&omitted, &version));
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     assert_eq!(
         gas.intrinsic,

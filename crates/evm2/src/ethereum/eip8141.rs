@@ -107,15 +107,15 @@ impl FrameGas {
     /// Computes gas reservations using the active schedule.
     pub fn calculate(tx: &TxEip8141, version: &Version) -> HandlerResult<Self> {
         let gp = &version.gas_params;
-        let nonce_data =
-            tx.nonce_keys.as_deref().map(|keys| nonce_calldata(keys, tx.nonce)).unwrap_or_default();
+        let nonce_keys = tx.nonce_keys.as_deref().filter(|_| version.feature(EvmFeatures::EIP8250));
+        let nonce_data = nonce_keys.map(|keys| nonce_calldata(keys, tx.nonce)).unwrap_or_default();
         let sum = |a: u64, b: u64| {
             a.checked_add(b).ok_or(invalid(FrameTransactionError::GasLimitOverflow))
         };
         let mul = |a: u64, b: u64| {
             a.checked_mul(b).ok_or(invalid(FrameTransactionError::GasLimitOverflow))
         };
-        let count = tx.nonce_keys.as_deref().map_or(0, |keys| keys.len() as u64);
+        let count = nonce_keys.map_or(0, |keys| keys.len() as u64);
         let access = mul(
             count,
             sum(

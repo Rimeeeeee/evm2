@@ -259,11 +259,11 @@ evm_features! {
     EIP8141,
     /// Keyed transaction nonces.
     ///
-    /// Default: on since Bogota
+    /// Default: off; available only to custom EVM configurations.
     EIP8250,
     /// Transaction assertion instructions.
     ///
-    /// Default: on since Bogota
+    /// Default: off; available only to custom EVM configurations.
     EIP7906,
     /// Simulation-only allowance for omitted proofs targeting the three protocol verifiers.
     ///
@@ -272,6 +272,8 @@ evm_features! {
     /// Applies [EIP-8298](https://eips.ethereum.org/EIPS/eip-8298) code adoption.
     EIP8298,
     /// Applies [EIP-4758](https://eips.ethereum.org/EIPS/eip-4758) SENDALL semantics.
+    ///
+    /// Default: off; available only to custom EVM configurations.
     EIP4758,
     /// Applies [EIP-8151](https://eips.ethereum.org/EIPS/eip-8151) recovery restrictions.
     EIP8151,

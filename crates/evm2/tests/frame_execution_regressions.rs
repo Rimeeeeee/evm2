@@ -5,7 +5,7 @@ mod common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::{
     eip8141::{Frame, FrameMode, FrameReceipt, FrameStatus},
-    eip8250::{NONCE_MANAGER, nonce_calldata, nonce_slot},
+    eip8250::{NONCE_MANAGER, nonce_slot},
 };
 use alloy_primitives::{Address, B256, Bytes, Log, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame};
@@ -692,8 +692,7 @@ fn assert_native_case(case: &Case, result: &Outcome) {
 
     // These matrices contain no signature entries. Derive the intrinsic and floor
     // directly from their wire bytes, independently of FrameGas::calculate.
-    let nonce_data = nonce_calldata(keys, case.tx.nonce);
-    let bytes = nonce_data.iter().chain(case.tx.frames.iter().flat_map(|frame| frame.data.iter()));
+    let bytes = case.tx.frames.iter().flat_map(|frame| frame.data.iter());
     let mut byte_count = 0;
     let mut tokens = 0;
     for byte in bytes {
