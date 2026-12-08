@@ -49,5 +49,6 @@ pub(in crate::interpreter) mod loops {
     pub(in crate::interpreter) use g3 as prague;
     pub(in crate::interpreter) use g3 as osaka;
     pub(in crate::interpreter) use g3 as amsterdam;
+    pub(in crate::interpreter) use g3 as bogota;
     pub(in crate::interpreter) use g3 as custom;
 }
