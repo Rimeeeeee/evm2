@@ -18,15 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn run(
-    backend: Option<&JitBackend>,
-    state: u64,
-    revert: bool,
-    event_opcode: u8,
-) -> TxResultWithState {
+fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> TxResultWithState {
     let sender = Address::with_last_byte(0xa0);
     let body = Address::with_last_byte(0xb0);
-    let assertion = Address::with_last_byte(0xc0);
+    let observer = Address::with_last_byte(0xc0);
     let validation = [0x60, 3, 0x5f, 0x5f, 0xaa];
     let mut body_code = vec![
         0x5f, 0xb0, 0x50, // TXPARAM type
@@ -55,34 +50,29 @@ fn run(
         op::LOG0,
         op::STOP,
     ]);
-    let mut assertion_code = vec![
-        0x5f,
-        0x60,
-        0x11,
-        0xb6,
-        0x50, // TXTRACE event count
-        0x5f,
-        0x60,
-        1,
-        0xb6,
-        0x50, // TXTRACE changed storage slot count
-        0x60,
-        36,
-        0x5f,
-        0x5f,
-        0x5f,
-        event_opcode, // EVENTDATACOPY
-    ];
-    assertion_code.extend_from_slice(if revert {
-        &[0x5f, 0x5f, 0xfd]
+    let mut observer_code = vec![opcode];
+    observer_code.extend_from_slice(if revert {
+        &[op::PUSH0, op::PUSH0, op::REVERT]
     } else {
-        &[0x60, 36, 0x5f, 0xf3]
+        &[
+            op::PUSH1,
+            2,
+            op::PUSH1,
+            32,
+            op::PUSH0,
+            op::PUSH0,
+            op::FRAMEDATACOPY,
+            op::PUSH1,
+            32,
+            op::PUSH0,
+            op::RETURN,
+        ]
     });
     let mut database = InMemoryDB::default();
     for (address, code) in [
         (sender, validation.as_slice()),
         (body, body_code.as_slice()),
-        (assertion, assertion_code.as_slice()),
+        (observer, observer_code.as_slice()),
         (Address::with_last_byte(0xd0), &[op::STOP][..]),
     ] {
         database.insert_account_info(
@@ -95,7 +85,7 @@ fn run(
     let mut frames: Vec<_> = [
         (FrameMode::Verify, sender, 3),
         (FrameMode::Sender, body, 0),
-        (FrameMode::Assert, assertion, 0),
+        (FrameMode::Sender, observer, 0),
     ]
     .into_iter()
     .map(|(mode, target, flags)| Frame {
@@ -163,13 +153,18 @@ fn native_frames_match_interpreter_with_jit_aot_and_reloaded_artifacts() {
             }
             for state in [0, 300_000] {
                 for revert in [false, true] {
-                    let interpreted = run(None, state, revert, 0xb7);
+                    let interpreted = run(None, state, revert, op::JUMPDEST);
                     let before = backend.stats().lookup_hits;
-                    let compiled = run(Some(&backend), state, revert, 0xb7);
+                    let compiled = run(Some(&backend), state, revert, op::JUMPDEST);
                     if state != 0 && !revert {
                         assert!(interpreted.result.status);
-                        let mut expected = U256::from(42).to_be_bytes::<32>().to_vec();
-                        expected.extend_from_slice(&[0, 0, 0, 1]);
+                        let expected = U256::from(42).to_be_bytes::<32>().to_vec();
+                        assert_eq!(
+                            interpreted.result.frame.as_ref().unwrap().receipts[2].logs[0]
+                                .data
+                                .data[35],
+                            1
+                        );
                         assert_eq!(
                             interpreted.result.frame.as_ref().unwrap().outputs.last().unwrap(),
                             &Bytes::from(expected)
@@ -190,9 +185,9 @@ fn native_frames_match_interpreter_with_jit_aot_and_reloaded_artifacts() {
                     assert_eq!(stats.compilations_failed, 0);
                 }
             }
-            let interpreted = run(None, 300_000, false, 0xb8);
-            let compiled = run(Some(&backend), 300_000, false, 0xb8);
-            assert!(!interpreted.result.status);
+            let interpreted = run(None, 300_000, false, op::TXTRACE);
+            let compiled = run(Some(&backend), 300_000, false, op::TXTRACE);
+            assert!(interpreted.result.status);
             assert_eq!(
                 interpreted.result.frame.as_ref().unwrap().receipts.last().unwrap().status,
                 FrameStatus::Failure
@@ -219,9 +214,9 @@ fn repeated_frames_reuse_compilations_and_release_cleared_programs() {
         })
         .unwrap();
         // These two transactions contain four unique bytecodes: validation, body and the two
-        // assertion endings. Fresh EVM instances and reverted state must not create new keys.
+        // observer endings. Fresh EVM instances and reverted state must not create new keys.
         for revert in [false, true] {
-            let _ = run(Some(&backend), 300_000, revert, 0xb7);
+            let _ = run(Some(&backend), 300_000, revert, op::JUMPDEST);
         }
         let warm = backend.stats();
         assert_eq!(warm.resident_entries, 4);
@@ -232,7 +227,7 @@ fn repeated_frames_reuse_compilations_and_release_cleared_programs() {
                 Some(&backend),
                 if repeat % 2 == 0 { 0 } else { 300_000 },
                 repeat % 3 == 0,
-                0xb7,
+                op::JUMPDEST,
             );
             let stats = backend.stats();
             assert_eq!(stats.lookup_hits, warm.lookup_hits + (repeat + 1) * 3);
@@ -303,7 +298,7 @@ fn run_code_adoption(backend: Option<&JitBackend>, revert: bool) -> TxResultWith
 }
 
 #[test]
-fn code_adoption_and_sendall_match_interpreter_jit_aot_and_reloaded_artifacts() {
+fn code_adoption_and_selfdestruct_match_interpreter_jit_aot_and_reloaded_artifacts() {
     for aot in [false, true] {
         let store = Arc::new(RuntimeArtifactStore::new().unwrap()) as Arc<dyn ArtifactStore>;
         let config = RuntimeConfig {
