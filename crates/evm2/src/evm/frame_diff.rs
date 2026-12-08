@@ -190,7 +190,6 @@ mod tests {
             }),
             B256::ZERO,
             U256::ZERO,
-            0,
         );
         host.frame_tx = Some(runtime);
         for selector in [0, 1, 2, 3, 0x11] {
