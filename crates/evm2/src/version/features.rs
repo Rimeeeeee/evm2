@@ -261,10 +261,6 @@ evm_features! {
     ///
     /// Reserved legacy marker. Native v3 frame transactions do not support keyed nonces.
     EIP8250,
-    /// Transaction assertion instructions.
-    ///
-    /// Default: off; available only to custom EVM configurations.
-    EIP7906,
     /// Simulation-only allowance for omitted proofs targeting the three protocol verifiers.
     ///
     /// Default: off

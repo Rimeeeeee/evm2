@@ -212,11 +212,6 @@ pub trait Host<T: EvmTypesHost> {
         None
     }
 
-    /// Whether the current top-level frame is a read-only assertion.
-    fn is_assert_frame(&self) -> bool {
-        false
-    }
-
     /// Atomically applies approval and returns its state-gas charge.
     fn approve_frame(
         &mut self,
@@ -236,16 +231,6 @@ pub trait Host<T: EvmTypesHost> {
         refill: u64,
     ) -> u64 {
         refill
-    }
-
-    /// Reads a recorded transaction trace value in ASSERT mode.
-    fn txtrace(&mut self, _param: Word, _index: Word) -> Option<Word> {
-        None
-    }
-
-    /// Reads one recorded event's data in ASSERT mode.
-    fn event_data(&self, _index: Word) -> Option<Bytes> {
-        None
     }
 
     /// Rejects adoption outside the account's own code before accessing its source.

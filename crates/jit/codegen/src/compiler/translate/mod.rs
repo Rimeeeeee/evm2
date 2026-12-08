@@ -1265,15 +1265,6 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
                 let sp = self.sp_after_inputs();
                 self.call_fallible_builtin(Builtin::HasClaim, &[self.ecx, sp]);
             }
-            op::TXTRACE => {
-                let sp = self.sp_after_inputs();
-                self.call_fallible_builtin(Builtin::TxTrace, &[self.ecx, sp]);
-            }
-            op::EVENTDATACOPY => {
-                let sp = self.sp_after_inputs();
-                self.call_fallible_builtin(Builtin::EventDataCopy, &[self.ecx, sp]);
-            }
-
             _ => unreachable!("unimplemented instruction: {data:?}"),
         }
 

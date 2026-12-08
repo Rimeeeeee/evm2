@@ -433,8 +433,6 @@ fn try_range_fold(
         | op::FRAMEDATACOPY
         | op::FRAMEPARAM
         | op::HASCLAIM
-        | op::TXTRACE
-        | op::EVENTDATACOPY
         | op::DUPN
         | op::SWAPN
         | op::EXCHANGE

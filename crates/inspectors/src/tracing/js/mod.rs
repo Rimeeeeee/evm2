@@ -89,7 +89,7 @@ struct FrameTransactionContext {
 /// every ordered frame, including default-account verification, entry failures and skipped frames.
 /// `getFrameIndex()` identifies top-level frames; nested calls return `undefined`. Notifications
 /// observe live execution. The result context's `frames` array supplies canonical final statuses,
-/// execution/state gas, output, logs, rollback and skip flags after atomic/assertion
+/// execution/state gas, output, logs, rollback and skip flags after atomic-batch
 /// reconciliation. Errors from frame completion notifications are returned by result collection.
 /// Call [`Self::fuse`] before reusing the inspector, including after prefix simulation.
 pub struct JsInspector {
@@ -864,13 +864,11 @@ impl<T: EvmTypes> Inspector<T> for JsInspector {
                     value: frame.value,
                     input: frame.data.clone(),
                 },
-                kind: FrameKind::Call(
-                    if matches!(frame.mode, FrameMode::Verify | FrameMode::Assert) {
-                        CallKind::StaticCall
-                    } else {
-                        CallKind::Call
-                    },
-                ),
+                kind: FrameKind::Call(if frame.mode == FrameMode::Verify {
+                    CallKind::StaticCall
+                } else {
+                    CallKind::Call
+                }),
                 gas: frame.limits.execution,
             };
             if let Err(error) = self.try_enter(call) {

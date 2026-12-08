@@ -1135,9 +1135,7 @@ mod abi {
         __revmc_builtin_framedataload(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
         __revmc_builtin_frameparam(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
         __revmc_builtin_hasclaim(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 3]) -> BuiltinResult;
-        __revmc_builtin_txtrace(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
         __revmc_builtin_framedatacopy(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 4]) -> BuiltinResult;
-        __revmc_builtin_eventdatacopy(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 4]) -> BuiltinResult;
     }
 }
 

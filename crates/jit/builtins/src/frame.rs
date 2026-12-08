@@ -8,9 +8,6 @@ pub unsafe fn __revmc_builtin_approve<T: EvmTypesHost>(
     sp: &mut [EvmWord; 3],
 ) -> BuiltinResult {
     let rev![offset, len, scope] = sp;
-    if ecx.host().is_assert_frame() {
-        return Err(InstrStop::StateChangeDuringStaticCall.into());
-    }
     let len = word_to_usize(len.to_u256())?;
     let offset = if len == 0 { 0 } else { word_to_usize(offset.to_u256())? };
     let output = output_memory_range(ecx, offset, len)?;
@@ -77,57 +74,19 @@ pub unsafe fn __revmc_builtin_hasclaim<T: EvmTypesHost>(
 }
 
 #[inline]
-pub unsafe fn __revmc_builtin_txtrace<T: EvmTypesHost>(
-    ecx: &mut EvmContext<'_, '_, '_, T>,
-    sp: &mut [EvmWord; 2],
-) -> BuiltinResult {
-    let rev![param, index] = sp;
-    *index = ecx
-        .host()
-        .txtrace(param.to_u256(), index.to_u256())
-        .ok_or(InstrStop::OpcodeNotFound)?
-        .into();
-    Ok(())
-}
-
-#[inline]
 pub unsafe fn __revmc_builtin_framedatacopy<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
     sp: &mut [EvmWord; 4],
 ) -> BuiltinResult {
     let rev![memory, offset, len, index] = sp;
     let data = ecx.host().frame_data(index.to_u256()).ok_or(InstrStop::OpcodeNotFound)?;
-    copy_frame_bytes(ecx, memory.to_u256(), offset.to_u256(), len.to_u256(), &data, false)
-}
-
-#[inline]
-pub unsafe fn __revmc_builtin_eventdatacopy<T: EvmTypesHost>(
-    ecx: &mut EvmContext<'_, '_, '_, T>,
-    sp: &mut [EvmWord; 4],
-) -> BuiltinResult {
-    let rev![index, memory, offset, len] = sp;
-    let data = ecx.host().event_data(index.to_u256()).ok_or(InstrStop::OpcodeNotFound)?;
-    copy_frame_bytes(ecx, memory.to_u256(), offset.to_u256(), len.to_u256(), &data, true)
-}
-
-fn copy_frame_bytes<T: EvmTypesHost>(
-    ecx: &mut EvmContext<'_, '_, '_, T>,
-    memory: U256,
-    offset: U256,
-    len: U256,
-    data: &[u8],
-    checked: bool,
-) -> BuiltinResult {
-    let len = word_to_usize(len)?;
-    let offset = offset.saturating_to::<usize>();
-    if checked && offset.checked_add(len).is_none_or(|end| end > data.len()) {
-        return Err(InstrStop::OutOfOffset.into());
-    }
+    let len = word_to_usize(len.to_u256())?;
+    let offset = offset.to_u256().saturating_to::<usize>();
     ecx.gas.spend(ecx.gas_params().copy_cost(len))?;
     if len != 0 {
-        let memory = word_to_usize(memory)?;
+        let memory = word_to_usize(memory.to_u256())?;
         ensure_memory(ecx, memory, len)?;
-        ecx.memory_mut().set_data(memory, offset, len, data);
+        ecx.memory_mut().set_data(memory, offset, len, &data);
     }
     Ok(())
 }

@@ -414,9 +414,12 @@ mod tests {
     fn bogota_activates_frame_and_code_adoption_opcodes() {
         let amsterdam = Version::base(SpecId::AMSTERDAM);
         let bogota = Version::base(SpecId::BOGOTA);
-        for opcode in [op::APPROVE, op::TXTRACE, op::EVENTDATACOPY, op::SETCODEFROM] {
+        for opcode in [op::APPROVE, op::SETCODEFROM] {
             assert!(opcode_config(SpecId::AMSTERDAM).is_unknown_opcode(opcode));
             assert!(!opcode_config(SpecId::BOGOTA).is_unknown_opcode(opcode));
+        }
+        for opcode in [0xb6, 0xb7] {
+            assert!(opcode_config(SpecId::BOGOTA).is_unknown_opcode(opcode));
         }
         assert_eq!(op::SETCODEFROM, 0xa7);
         assert_eq!(opcode_config(SpecId::BOGOTA).static_gas(op::SETCODEFROM), 0);
@@ -1146,7 +1149,5 @@ macro_rules! op_instr {
     (@path $ty:ident, FRAMEDATACOPY) => { instr::framedatacopy<$ty> };
     (@path $ty:ident, FRAMEPARAM) => { instr::frameparam<$ty> };
     (@path $ty:ident, HASCLAIM) => { instr::hasclaim<$ty> };
-    (@path $ty:ident, TXTRACE) => { instr::txtrace<$ty> };
-    (@path $ty:ident, EVENTDATACOPY) => { instr::eventdatacopy<$ty> };
 }
 use op_instr;

@@ -869,11 +869,7 @@ impl<T: EvmTypes> Inspector<T> for TracingInspector {
                 frame.resolved_target(sender),
                 if self.config.record_inputs { frame.data.clone() } else { Bytes::new() },
                 frame.value,
-                if matches!(frame.mode, FrameMode::Verify | FrameMode::Assert) {
-                    CallKind::StaticCall
-                } else {
-                    CallKind::Call
-                },
+                if frame.mode == FrameMode::Verify { CallKind::StaticCall } else { CallKind::Call },
                 if frame.mode == FrameMode::Sender { sender } else { ENTRY_POINT },
                 frame.limits.execution,
                 None,

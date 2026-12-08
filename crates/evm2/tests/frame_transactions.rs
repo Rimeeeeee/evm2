@@ -32,14 +32,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-const ASSERTION: Address = Address::with_last_byte(0xc0);
+const OTHER: Address = Address::with_last_byte(0xc0);
 
-fn evm(body: &[u8], assertion: &[u8]) -> Evm<'static, BaseEvmTypes> {
-    let db = common::database_with_nonce_manager([
-        (SENDER, APPROVE_BOTH),
-        (BODY, body),
-        (ASSERTION, assertion),
-    ]);
+fn evm(body: &[u8], other: &[u8]) -> Evm<'static, BaseEvmTypes> {
+    let db =
+        common::database_with_nonce_manager([(SENDER, APPROVE_BOTH), (BODY, body), (OTHER, other)]);
     common::evm(db)
 }
 
@@ -94,7 +91,7 @@ fn approval_executes_body_and_commits_explicit_sender_nonce(
 ) {
     let mut evm = evm(&[0x60, 42, 0x5f, 0x55, 0x00], &[]);
     evm.set_initial_call_depth(initial_call_depth);
-    evm.tx_env_mut().origin = ASSERTION;
+    evm.tx_env_mut().origin = OTHER;
     evm.tx_env_mut().gas_price = U256::from(99);
     let tx =
         recovered(payload(vec![frame(FrameMode::Verify, SENDER), frame(FrameMode::Sender, BODY)]));
@@ -115,12 +112,9 @@ fn approval_executes_body_and_commits_explicit_sender_nonce(
 fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: bool) {
     let mut db = common::database_with_nonce_manager([
         (SENDER, APPROVE_BOTH),
-        (ASSERTION, &[0x60, 42, 0x5f, 0x55, 0x00]),
+        (OTHER, &[0x60, 42, 0x5f, 0x55, 0x00]),
     ]);
-    db.insert_account_info(
-        &BODY,
-        AccountInfo::default().with_code(Bytecode::new_eip7702(ASSERTION)),
-    );
+    db.insert_account_info(&BODY, AccountInfo::default().with_code(Bytecode::new_eip7702(OTHER)));
     let mut evm = common::evm(db);
     let mut version = *evm.version();
     version.features.set(EvmFeatures::EIP7702, enabled);
@@ -257,7 +251,7 @@ fn atomic_failure_preserves_status_and_skips_the_linked_suffix() {
     let mut evm = evm(&[0x60, 1, 0x5f, 0x55, 0x00], &[0x5f, 0x5f, 0xfd]);
     let mut write = frame(FrameMode::Sender, BODY);
     write.flags = 4;
-    let mut fail = frame(FrameMode::Sender, ASSERTION);
+    let mut fail = frame(FrameMode::Sender, OTHER);
     fail.flags = 4;
     let tx = recovered(payload(vec![
         frame(FrameMode::Verify, SENDER),
@@ -1110,4 +1104,17 @@ fn tuple_and_optional_inspectors_forward_frame_lifecycle_hooks() {
     assert_eq!(right.starts, vec![0, 1]);
     assert_eq!(right.ends.len(), 2);
     assert!(right.ends.iter().all(|(_, status, _)| *status == FrameStatus::Success));
+}
+
+#[test]
+fn reserved_frame_opcodes_are_undefined() {
+    for opcode in [0xb6, 0xb7] {
+        let mut evm = evm(&[opcode], &[]);
+        let tx = recovered(payload(vec![
+            frame(FrameMode::Verify, SENDER),
+            frame(FrameMode::Sender, BODY),
+        ]));
+        let result = evm.transact(&tx).unwrap().discard();
+        assert_eq!(result.frame.unwrap().stops[1], InstrStop::OpcodeNotFound);
+    }
 }

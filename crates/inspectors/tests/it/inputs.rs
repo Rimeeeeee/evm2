@@ -476,19 +476,19 @@ mod frames {
     fn synthetic_and_executed_frames_respect_input_recording() {
         let sender = Address::with_last_byte(0xa0);
         let body = Address::with_last_byte(0xb0);
-        let assertion = Address::with_last_byte(0xc0);
+        let other = Address::with_last_byte(0xc0);
         let input = Bytes::from_static(&[1, 2, 3]);
         for config in [
             TracingInspectorConfig::none(),
             TracingInspectorConfig::parity_vm_trace(),
             TracingInspectorConfig::default_parity(),
         ] {
-            let mut evm = evm(&[(sender, APPROVE_BOTH), (body, &[0x00]), (assertion, REVERT)]);
+            let mut evm = evm(&[(sender, APPROVE_BOTH), (body, &[0x00]), (other, REVERT)]);
             let mut frames = [
                 (FrameMode::Verify, sender, 3),
                 (FrameMode::Sender, body, 0),
-                (FrameMode::Sender, assertion, 0),
-                (FrameMode::Sender, assertion, 0),
+                (FrameMode::Sender, other, 0),
+                (FrameMode::Sender, other, 0),
             ]
             .into_iter()
             .map(|(mode, target, flags)| Frame {

@@ -188,9 +188,7 @@ pub struct FrameTransactionResult {
     pub gas_price: U256,
     /// Ordered consensus frame receipts.
     pub receipts: Vec<FrameReceipt>,
-    /// Index of the failed assertion, if the execution body was rolled back.
-    pub assertion_failure: Option<usize>,
-    /// Whether each executed frame belongs to a rolled-back group or assertion body.
+    /// Whether each executed frame belongs to a rolled-back atomic group.
     pub rolled_back: Vec<bool>,
     /// Per-frame native stop reasons; skipped entries use `Stop` and status 2.
     pub stops: Vec<InstrStop>,

@@ -97,11 +97,6 @@ fn malformed_frame_structure_and_nonce_schemas_are_rejected_without_reads() {
             FrameTransactionError::InvalidFrameCount,
         ),
         (
-            "assert suffix",
-            |tx| tx.frames[0].mode = FrameMode::Assert,
-            FrameTransactionError::AssertionsNotActive,
-        ),
-        (
             "reserved flags",
             |tx| tx.frames[1].flags = 0x80,
             FrameTransactionError::ReservedFrameFlag,
@@ -151,22 +146,6 @@ fn malformed_frame_structure_and_nonce_schemas_are_rejected_without_reads() {
             FrameTransactionError::AtomicBatchApproval,
         ),
         (
-            "atomic assert successor",
-            |tx| {
-                tx.frames[1].flags = 4;
-                tx.frames.push(frame(FrameMode::Assert, BODY, 0));
-            },
-            FrameTransactionError::AssertionsNotActive,
-        ),
-        (
-            "assert atomic",
-            |tx| {
-                tx.frames[1].mode = FrameMode::Assert;
-                tx.frames[1].flags = 4;
-            },
-            FrameTransactionError::AssertionsNotActive,
-        ),
-        (
             "expiry fields",
             |tx| tx.frames.push(frame(FrameMode::Verify, EXPIRY_VERIFIER, 0)),
             FrameTransactionError::MalformedExpiryVerifier,
@@ -214,14 +193,6 @@ fn malformed_frame_structure_and_nonce_schemas_are_rejected_without_reads() {
                 tx.frames.push(expiry);
             },
             FrameTransactionError::MalformedExpiryVerifier,
-        ),
-        (
-            "assert value",
-            |tx| {
-                tx.frames[1].mode = FrameMode::Assert;
-                tx.frames[1].value = U256::from(1);
-            },
-            FrameTransactionError::AssertionsNotActive,
         ),
         (
             "17 nonce keys",
@@ -476,22 +447,14 @@ fn activation_and_signature_placeholder_controls_do_not_relax_static_shape() {
         HandlerError::UnsupportedTransactionType(6)
     );
     assert_eq!(reads.load(Ordering::Relaxed), 0);
-    for (feature, mode, error) in [
-        (EvmFeatures::EIP8141, FrameMode::Sender, HandlerError::UnsupportedTransactionType(6)),
-        (
-            EvmFeatures::EIP7906,
-            FrameMode::Assert,
-            invalid(FrameTransactionError::AssertionsNotActive),
-        ),
-    ] {
-        let mut version = Version::new(SpecId::BOGOTA);
-        version.features.remove(feature);
-        let (mut evm, reads) = evm(version, BlockEnvExt::default());
-        let mut tx = payload();
-        tx.frames[1] = frame(mode, BODY, 0);
-        assert_eq!(evm.validate_tx(&recovered(tx)).unwrap_err(), error);
-        assert_eq!(reads.load(Ordering::Relaxed), 0);
-    }
+    let mut version = Version::new(SpecId::BOGOTA);
+    version.features.remove(EvmFeatures::EIP8141);
+    let (mut disabled, reads) = evm(version, BlockEnvExt::default());
+    assert_eq!(
+        disabled.validate_tx(&recovered(payload())).unwrap_err(),
+        HandlerError::UnsupportedTransactionType(6)
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
     let mut version = Version::new(SpecId::BOGOTA);
     version.features.insert(EvmFeatures::FRAME_PROOF_PLACEHOLDERS);
     let (mut evm, reads) = evm(version, BlockEnvExt::default());
@@ -613,25 +576,6 @@ fn frame_environment_errors_follow_validation_order() {
     tx.nonce = u64::MAX;
     tx.nonce_keys = None;
     assert_static_error("sequence before nonce schema", tx, HandlerError::NonceOverflow);
-
-    let mut tx = payload();
-    tx.frames[0].mode = FrameMode::Assert;
-    tx.frames[1].flags = 0x80;
-    assert_static_error(
-        "reserved flags before assertion suffix",
-        tx,
-        invalid(FrameTransactionError::ReservedFrameFlag),
-    );
-
-    let mut tx = payload();
-    tx.frames[1].mode = FrameMode::Assert;
-    tx.frames[1].flags = 4;
-    tx.frames[1].value = U256::from(1);
-    assert_static_error(
-        "inactive assertions before value and atomic flags",
-        tx,
-        invalid(FrameTransactionError::AssertionsNotActive),
-    );
 
     let mut tx = payload();
     tx.frames[1].flags = 0x80;

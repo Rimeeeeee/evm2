@@ -323,16 +323,10 @@ fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
 fn bogota_rejects_removed_extensions() {
     let db = common::database([(SENDER, APPROVE_BOTH)]);
     let mut evm = common::evm(db);
-    for feature in
-        [evm2::EvmFeatures::EIP7906, evm2::EvmFeatures::EIP8250, evm2::EvmFeatures::EIP4758]
-    {
+    for feature in [evm2::EvmFeatures::EIP8250, evm2::EvmFeatures::EIP4758] {
         assert!(!evm.feature(feature));
     }
     for (mut tx, error) in [
-        (
-            payload(vec![frame(FrameMode::Verify, SENDER), frame(FrameMode::Assert, SENDER)]),
-            FrameTransactionError::AssertionsNotActive,
-        ),
         (
             payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]),
             FrameTransactionError::ReservedFrameFlag,

@@ -92,7 +92,7 @@ struct Batch {
     approval: crate::evm::frame::FrameApprovalState,
     gas: usize,
     start: usize,
-    warmth: Option<Vec<(Address, Vec<U256>)>>,
+    warmth: Vec<(Address, Vec<U256>)>,
 }
 
 /// Wraps a typed validation reason as a frame transaction error.
@@ -243,7 +243,7 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         });
     }
     validate_block_gas_limit(host.version(), gas.execution.max(gas.state), host.block.gas_limit)?;
-    validate_structure(tx, host.feature(EvmFeatures::EIP7906))?;
+    validate_structure(tx)?;
     // The requested tip product can exceed U256 even when the signed budget is valid.
     // Saturating before the minimum preserves the arbitrary-precision result.
     let max_priority_fee =
@@ -342,18 +342,12 @@ fn validate_prefix_with_hooks<T: EvmTypes, H: TxHandlerHooks<T>>(
     })
 }
 
-/// Checks frame flags, batching, assertion ordering, expiry fields, and proof structure.
-fn validate_structure(tx: &TxEip8141, assertions: bool) -> HandlerResult<()> {
+/// Checks frame flags, batching, expiry fields, and proof structure.
+fn validate_structure(tx: &TxEip8141) -> HandlerResult<()> {
     // Shared wire validation also applies a fixed gas schedule. Native execution must use
     // the selected Version, so validate structure here and calculate reservations separately.
     if tx.frames.iter().any(Frame::has_reserved_flags) {
         return Err(invalid(FrameTransactionError::ReservedFrameFlag));
-    }
-    if !assertions && tx.frames.iter().any(Frame::is_assert) {
-        return Err(invalid(FrameTransactionError::AssertionsNotActive));
-    }
-    if !alloy_eips::eip8141::has_valid_assertion_suffix(&tx.frames) {
-        return Err(invalid(FrameTransactionError::InvalidAssertionSuffix));
     }
     alloy_eips::eip8141::validate_proof_prefix(&tx.frames)
         .map_err(|_| invalid(FrameTransactionError::InvalidProofFrame))?;
@@ -365,12 +359,6 @@ fn validate_structure(tx: &TxEip8141, assertions: bool) -> HandlerResult<()> {
         let previous_atomic = index > 0 && tx.frames[index - 1].is_atomic_batch();
         if frame.mode != FrameMode::Sender && !frame.value.is_zero() {
             return Err(invalid(FrameTransactionError::ValueTransferNotAllowed));
-        }
-        if frame.is_assert() && frame.is_atomic_batch() {
-            return Err(invalid(FrameTransactionError::AtomicAssertion));
-        }
-        if frame.is_assert() && previous_atomic {
-            return Err(invalid(FrameTransactionError::AtomicBatchEndsOnAssertion));
         }
         if frame.allowed_scope().allows_execution() && frame.resolved_target(tx.sender) != tx.sender
         {
@@ -433,9 +421,6 @@ fn execute_frames<T: EvmTypes>(
     let mut outputs = Vec::with_capacity(tx.frames.len());
     let mut refunds = Vec::with_capacity(tx.frames.len());
     let mut batch = None::<Batch>;
-    let mut body = None::<Batch>;
-    let mut failed = false;
-    let mut assertion_failure = None;
     let mut rolled_back = alloc::vec![false; tx.frames.len()];
     let mut stops = alloc::vec![InstrStop::Stop; tx.frames.len()];
     let mut i = 0;
@@ -448,7 +433,7 @@ fn execute_frames<T: EvmTypes>(
             return Err(invalid(FrameTransactionError::SenderNotApproved));
         }
         if batch.is_none() && frame.is_atomic_batch() {
-            batch = Some(checkpoint(host, receipts.len(), true));
+            batch = Some(checkpoint(host, receipts.len()));
         }
         let state = host.state.checkpoint();
         let rt = host.frame_tx.as_mut().unwrap();
@@ -500,28 +485,11 @@ fn execute_frames<T: EvmTypes>(
         if stop.is_success() {
             rt.commit_root_approval();
         }
-        if body.is_none() && stop.is_success() && rt.approval.payer.is_some() {
-            // EIP-7906 preserves the whole validation prefix, including any SENDER frames
-            // executed before the payment approval survived its frame.
-            body = Some(checkpoint(host, receipts.len(), false));
-        }
-        if !stop.is_success() && frame.mode == FrameMode::Assert {
-            if let Some(c) = body.take() {
-                rolled_back[c.start..receipts.len() - 1].fill(true);
-                rollback(host, c, &mut receipts, &mut refunds, &mut outputs, true);
-            }
-            failed = true;
-            assertion_failure = Some(i);
-            for _ in i + 1..tx.frames.len() {
-                skipped(host, &mut receipts, &mut refunds, &mut outputs);
-            }
-            break;
-        }
         if !stop.is_success()
             && let Some(c) = batch.take()
         {
             rolled_back[c.start..receipts.len() - 1].fill(true);
-            rollback(host, c, &mut receipts, &mut refunds, &mut outputs, false);
+            rollback(host, c, &mut receipts, &mut refunds);
             while tx.frames[i].is_atomic_batch() {
                 i += 1;
                 skipped(host, &mut receipts, &mut refunds, &mut outputs);
@@ -552,17 +520,16 @@ fn execute_frames<T: EvmTypes>(
     let refund_quotient = host.version().gas_params.get(GasId::MaxRefundQuotient).max(1);
     let refund = refund.min(spent / refund_quotient);
     let result = TxResultExt {
-        status: !failed,
+        status: true,
         total_gas_spent: spent,
         state_gas_spent: state,
         floor_gas: prepared.gas.floor,
         refunded: refund,
-        stop: if failed { InstrStop::Revert } else { InstrStop::Return },
+        stop: InstrStop::Return,
         frame: Some(FrameTransactionResult {
             payer,
             precharge,
             gas_price: prepared.gas_price,
-            assertion_failure,
             rolled_back,
             stops,
             receipts,
@@ -598,31 +565,27 @@ pub(crate) fn settle_fees<T: EvmTypes>(
     Ok(())
 }
 
-/// Snapshots batch state, approval, state gas, and optional account/storage warmth.
-fn checkpoint<T: EvmTypes>(host: &Evm<'_, T>, start: usize, warmth: bool) -> Batch {
+/// Snapshots batch state, approval, state gas, and account/storage warmth.
+fn checkpoint<T: EvmTypes>(host: &Evm<'_, T>, start: usize) -> Batch {
     let rt = host.frame_tx.as_ref().unwrap();
     Batch {
         state: host.state.checkpoint(),
         approval: rt.approval,
         gas: rt.state_gas_checkpoint(),
         start,
-        warmth: warmth.then(|| host.state.frame_warmth_snapshot()),
+        warmth: host.state.frame_warmth_snapshot(),
     }
 }
 
-/// Restores a batch checkpoint and clears reverted logs, state gas, refunds, and optional outputs.
+/// Restores a batch checkpoint and clears reverted logs, state gas, and refunds.
 fn rollback<T: EvmTypes>(
     host: &mut Evm<'_, T>,
     c: Batch,
     receipts: &mut [FrameReceipt],
     refunds: &mut [i64],
-    outputs: &mut [Bytes],
-    clear_outputs: bool,
 ) {
     host.state.rollback(c.state, host.version().features);
-    if let Some(warmth) = c.warmth {
-        host.state.restore_frame_warmth(&warmth);
-    }
+    host.state.restore_frame_warmth(&c.warmth);
     let rt = host.frame_tx.as_mut().unwrap();
     rt.restore_approval(c.approval);
     rt.revert_state_gas(c.gas);
@@ -631,9 +594,6 @@ fn rollback<T: EvmTypes>(
         receipts[j].gas_used.state = 0;
         refunds[j] = 0;
         rt.state_gas_used[j] = 0;
-        if clear_outputs {
-            outputs[j] = Bytes::new();
-        }
     }
 }
 
@@ -799,8 +759,7 @@ fn execute_frame<T: EvmTypes>(
             code_address = delegate;
         }
         let mut message = MessageExt {
-            kind: if matches!(frame.mode, FrameMode::Verify | FrameMode::Assert | FrameMode::Proof)
-            {
+            kind: if matches!(frame.mode, FrameMode::Verify | FrameMode::Proof) {
                 MessageKind::StaticCall
             } else {
                 MessageKind::Call

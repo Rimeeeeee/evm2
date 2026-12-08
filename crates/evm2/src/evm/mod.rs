@@ -174,7 +174,6 @@ mod tx;
 pub use tx::{ExecutedTx, FrameTransactionResult, TxResult, TxResultExt, TxResultWithState};
 
 pub(crate) mod frame;
-mod frame_diff;
 
 mod state;
 #[cfg(feature = "account-ext")]
@@ -2431,10 +2430,6 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         Some(self.frame_tx.as_ref()?.has_claim(verifier, key, msg))
     }
 
-    fn is_assert_frame(&self) -> bool {
-        self.frame_tx.as_ref().is_some_and(|rt| rt.is_assert())
-    }
-
     fn approve_frame(
         &mut self,
         address: Address,
@@ -2450,14 +2445,6 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         } else {
             refill
         }
-    }
-
-    fn txtrace(&mut self, param: Word, index: Word) -> Option<Word> {
-        self.frame_tx.as_mut()?.trace_value(&self.state, param, index)
-    }
-
-    fn event_data(&self, index: Word) -> Option<Bytes> {
-        self.frame_tx.as_ref()?.event_data(&self.state, index)
     }
 
     fn check_code_adoption(&mut self, message: &Message<T>) -> Result<(), HostError> {

@@ -185,8 +185,8 @@ fn native_frames_match_interpreter_with_jit_aot_and_reloaded_artifacts() {
                     assert_eq!(stats.compilations_failed, 0);
                 }
             }
-            let interpreted = run(None, 300_000, false, op::TXTRACE);
-            let compiled = run(Some(&backend), 300_000, false, op::TXTRACE);
+            let interpreted = run(None, 300_000, false, 0xb6);
+            let compiled = run(Some(&backend), 300_000, false, 0xb6);
             assert!(interpreted.result.status);
             assert_eq!(
                 interpreted.result.frame.as_ref().unwrap().receipts.last().unwrap().status,

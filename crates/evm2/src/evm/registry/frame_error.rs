@@ -47,21 +47,9 @@ pub enum FrameTransactionError {
     /// EIP-8141 reserved frame flag is set.
     #[error("EIP-8141 reserved frame flag is set")]
     ReservedFrameFlag,
-    /// EIP-7906 ASSERT frames are disabled by the active configuration.
-    #[error("EIP-7906 ASSERT frames are not active")]
-    AssertionsNotActive,
-    /// EIP-7906 ASSERT frames must form a trailing suffix.
-    #[error("EIP-7906 ASSERT frames must form a trailing suffix")]
-    InvalidAssertionSuffix,
     /// Only EIP-8141 SENDER frames may transfer value.
     #[error("only EIP-8141 SENDER frames may transfer value")]
     ValueTransferNotAllowed,
-    /// EIP-7906 atomic flag is invalid on ASSERT frames.
-    #[error("EIP-7906 atomic flag is invalid on ASSERT frames")]
-    AtomicAssertion,
-    /// An EIP-7906 atomic batch ends on an ASSERT frame.
-    #[error("EIP-7906 atomic batch cannot end on a ASSERT frame")]
-    AtomicBatchEndsOnAssertion,
     /// EIP-8141 execution approval target must be the sender.
     #[error("EIP-8141 execution approval target must be the sender")]
     InvalidExecutionApprovalTarget,

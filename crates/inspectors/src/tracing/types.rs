@@ -62,9 +62,9 @@ pub struct CallTrace {
     pub frame_mode: Option<u8>,
     /// Final state gas attributed after cross-frame restoration and rollback.
     pub state_gas_used: u64,
-    /// Whether the frame belongs to a rolled-back atomic group or assertion body.
+    /// Whether the frame belongs to a rolled-back atomic group.
     pub rolled_back: bool,
-    /// Whether this frame was skipped by atomic/assertion control flow.
+    /// Whether this frame was skipped by atomic-batch control flow.
     pub skipped: bool,
 
     /// The inspector-visible depth of the call.

@@ -1,9 +1,6 @@
 //! Frame transaction runtime, scoped approvals, and executable-prefix validation.
 
-use super::{
-    ExecutionGuard, InterpreterRunner, ScopedInspector, State, frame_diff::FrameDiff,
-    inspector::Inspector,
-};
+use super::{ExecutionGuard, InterpreterRunner, ScopedInspector, inspector::Inspector};
 use crate::{
     Evm, EvmFeatures, EvmTypes, EvmTypesHost, HostError,
     ethereum::eip8141::FrameValidationResult,
@@ -14,7 +11,6 @@ use alloc::{sync::Arc, vec::Vec};
 use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
-    eip7906::TxTraceParam,
     eip8141::{FrameMode, FrameStatus},
     eip8250::{NONCE_MANAGER, nonce_slot},
 };
@@ -57,8 +53,6 @@ pub(crate) struct FrameTransactionRuntime {
     root_approval: Option<FrameApprovalState>,
     /// Revertible state-gas attribution across top-level frames.
     state_gas: FrameStateGas,
-    /// Assertion snapshot captured on first use in an assertion frame.
-    diff: Option<FrameDiff>,
     /// Resolved claims, indexed once so HASCLAIM has constant-time queries.
     claims: HashSet<(U256, U256, U256)>,
 }
@@ -112,7 +106,6 @@ impl FrameTransactionRuntime {
             scopes: Vec::new(),
             root_approval: None,
             state_gas: FrameStateGas::default(),
-            diff: None,
             claims,
         }
     }
@@ -167,13 +160,6 @@ impl FrameTransactionRuntime {
             .frames
             .get(self.current_frame_index)
             .is_some_and(|frame| frame.mode == FrameMode::Proof)
-    }
-
-    pub(super) fn is_assert(&self) -> bool {
-        self.payload
-            .frames
-            .get(self.current_frame_index)
-            .is_some_and(|f| f.mode == FrameMode::Assert)
     }
 
     pub(super) fn enter_scope(&mut self) {
@@ -298,50 +284,6 @@ impl FrameTransactionRuntime {
         self.refill_sstore_state_gas(address, key, refill)
     }
 
-    pub(super) fn trace_value(
-        &mut self,
-        state: &State<'_>,
-        param: U256,
-        index: U256,
-    ) -> Option<U256> {
-        if !self.is_assert() {
-            return None;
-        }
-        let selector = TxTraceParam::try_from(u8::try_from(param).ok()?).ok()?;
-        if selector.requires_zero_index() && !index.is_zero() {
-            return None;
-        }
-        let index = usize::try_from(index).ok()?;
-        let logs = state.logs();
-        Some(match selector {
-            TxTraceParam::EventsCount => U256::from(logs.len()),
-            TxTraceParam::EventAddress => U256::from_be_slice(logs.get(index)?.address.as_slice()),
-            TxTraceParam::EventTopicCount => U256::from(logs.get(index)?.data.topics().len()),
-            TxTraceParam::EventTopic0
-            | TxTraceParam::EventTopic1
-            | TxTraceParam::EventTopic2
-            | TxTraceParam::EventTopic3 => U256::from_be_bytes(
-                logs.get(index)?.data.topics().get(usize::from(u8::from(selector) - 0x14))?.0,
-            ),
-            TxTraceParam::EventDataLength => U256::from(logs.get(index)?.data.data.len()),
-            TxTraceParam::GasPreCharge => self.approval.gas_pre_charge,
-            TxTraceParam::GasPayerAddress => U256::from_be_slice(self.approval.payer?.as_slice()),
-            selector => {
-                return self
-                    .diff
-                    .get_or_insert_with(|| FrameDiff::capture(state))
-                    .value(selector, index);
-            }
-        })
-    }
-
-    pub(super) fn event_data(&self, state: &State<'_>, index: U256) -> Option<Bytes> {
-        if !self.is_assert() {
-            return None;
-        }
-        state.logs().get(usize::try_from(index).ok()?).map(|log| log.data.data.clone())
-    }
-
     fn current_approval(&self) -> FrameApprovalState {
         self.scopes.last().map_or(self.approval, |scope| scope.approval)
     }
@@ -363,9 +305,6 @@ impl<T: EvmTypes> Evm<'_, T> {
         state_left: u64,
     ) -> Result<u64, HostError> {
         let rt = self.frame_tx.as_ref().ok_or(InstrStop::OpcodeNotFound)?;
-        if rt.is_assert() {
-            return Err(InstrStop::StateChangeDuringStaticCall.into());
-        }
         let f = &rt.payload.frames[rt.current_frame_index];
         let scope = u8::try_from(scope).map_err(|_| InstrStop::Revert)?;
         if address != rt.resolved_target || scope == 0 || scope & !(f.flags & 3) != 0 {
@@ -632,9 +571,7 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evm::CacheDB;
     use alloy_eips::eip8141::Frame;
-    use alloy_primitives::{Log, LogData};
 
     #[test]
     fn claims_match_full_words_and_resolve_the_encoded_zero_message() {
@@ -680,75 +617,6 @@ mod tests {
             assert_eq!(runtime.tx_param(U256::from(removed), 0), None);
         }
         assert_eq!(runtime.tx_param(U256::from(7), 0), Some(U256::ZERO));
-    }
-
-    #[test]
-    fn cheap_and_invalid_txtrace_queries_leave_the_state_diff_unmaterialized() {
-        let changed = Address::with_last_byte(5);
-        let payer = Address::with_last_byte(9);
-        let mut state = State::new(CacheDB::default());
-        state.account(&changed).unwrap().set_balance(U256::from(11));
-        state.storage(&changed).unwrap().into_slot(U256::ONE).unwrap().set(U256::from(12));
-        state.log(Log {
-            address: changed,
-            data: LogData::new_unchecked(
-                (1..=4).map(B256::with_last_byte).collect(),
-                Bytes::from_static(&[7, 8, 9]),
-            ),
-        });
-        state.log(Log { address: changed, data: LogData::default() });
-        let mut runtime = FrameTransactionRuntime::new(
-            Arc::new(TxEip8141 {
-                frames: alloc::vec![Frame { mode: FrameMode::Assert, ..Default::default() }],
-                ..Default::default()
-            }),
-            B256::ZERO,
-            U256::ZERO,
-        );
-        runtime.approval = FrameApprovalState {
-            payer: Some(payer),
-            gas_pre_charge: U256::from(17),
-            sender_approved: true,
-        };
-        for (selector, expected) in [
-            (TxTraceParam::EventsCount, 2),
-            (TxTraceParam::EventAddress, 5),
-            (TxTraceParam::EventTopicCount, 4),
-            (TxTraceParam::EventTopic0, 1),
-            (TxTraceParam::EventTopic1, 2),
-            (TxTraceParam::EventTopic2, 3),
-            (TxTraceParam::EventTopic3, 4),
-            (TxTraceParam::EventDataLength, 3),
-            (TxTraceParam::GasPreCharge, 17),
-            (TxTraceParam::GasPayerAddress, 9),
-        ] {
-            assert_eq!(
-                runtime.trace_value(&state, U256::from(u8::from(selector)), U256::ZERO),
-                Some(U256::from(expected))
-            );
-            assert!(runtime.diff.is_none());
-        }
-        for (selector, index) in [
-            (U256::MAX, U256::ZERO),
-            (U256::from(0xff), U256::ZERO),
-            (U256::ZERO, U256::ONE),
-            (U256::from(0x11), U256::ONE),
-            (U256::from(0x19), U256::ONE),
-            (U256::from(0x1a), U256::ONE),
-            (U256::from(4), U256::MAX),
-            (U256::from(0x12), U256::from(2)),
-            (U256::from(0x14), U256::ONE),
-        ] {
-            assert_eq!(runtime.trace_value(&state, selector, index), None);
-            assert!(runtime.diff.is_none());
-        }
-        runtime.approval.payer = None;
-        assert_eq!(runtime.trace_value(&state, U256::from(0x1a), U256::ZERO), None);
-        assert!(runtime.diff.is_none());
-        assert_eq!(runtime.trace_value(&state, U256::ONE, U256::ZERO), Some(U256::ONE));
-        assert!(runtime.diff.is_some());
-        assert_eq!(runtime.trace_value(&state, U256::from(0x0a), U256::ZERO), Some(U256::ONE));
-        assert_eq!(runtime.trace_value(&state, U256::from(0x09), U256::ZERO), Some(U256::from(12)));
     }
 }
 

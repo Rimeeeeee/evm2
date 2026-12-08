@@ -11,10 +11,8 @@ use alloy_primitives::{Address, B256, Bytes, Log, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, Version,
-    constants::EIP7708_TRANSFER_TOPIC,
     env::BlockEnvExt,
     ethereum::{eip8141::FrameGas, ethereum_tx_registry},
-    evm::SYSTEM_ADDRESS,
     version::GasId,
 };
 use std::collections::BTreeMap;
@@ -31,7 +29,6 @@ struct Case {
     storage: Vec<(Address, U256, U256)>,
     basefee: u64,
     expected_valid: bool,
-    expected_success: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,7 +67,6 @@ fn base_case(name: &str, body: &[u8], other: &[u8], suffix: Vec<Frame>) -> Case 
         storage: Vec::new(),
         basefee: 0,
         expected_valid: true,
-        expected_success: None,
     }
 }
 
@@ -165,22 +161,6 @@ fn cases() -> Vec<Case> {
             &[],
             vec![frame(FrameMode::Sender, BODY)],
         ),
-        base_case(
-            "assertion_revert",
-            &[0x60, 42, 0x5f, 0x55, 0x00],
-            &[0x5f, 0x5f, 0xfd],
-            vec![
-                frame(FrameMode::Sender, BODY),
-                frame(FrameMode::Assert, OTHER),
-                frame(FrameMode::Assert, OTHER),
-            ],
-        ),
-        base_case(
-            "assertion_trace",
-            &[0x60, 42, 0x5f, 0x55, 0x00],
-            &[0x5f, 0x60, 1, 0xb6, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3],
-            vec![frame(FrameMode::Sender, BODY), frame(FrameMode::Assert, OTHER)],
-        ),
     ];
     for (keys, valid) in [
         (vec![], true),
@@ -236,18 +216,6 @@ fn cases() -> Vec<Case> {
         f.limits.execution = execution;
         cases.push(base_case(&format!("entry_execution_{execution}"), &[0x00], &[], vec![f]));
     }
-    for selector in 0..=0x1bu8 {
-        let query = [0x5f, 0x60, selector, 0xb6, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3];
-        cases.push(base_case(
-            &format!("txtrace_{selector:02x}"),
-            &[
-                0x60, 42, 0x5f, 0x55, 0x60, 0xab, 0x5f, 0x52, 0x60, 7, 0x60, 9, 0x60, 32, 0x5f,
-                0xa2, 0x00,
-            ],
-            &query,
-            vec![frame(FrameMode::Sender, BODY), frame(FrameMode::Assert, OTHER)],
-        ));
-    }
     for pattern in 0..32u32 {
         let suffix = (0..5)
             .map(|index| {
@@ -277,26 +245,18 @@ fn additional_cases() -> Vec<Case> {
     for (budget_per_max_gas, priority, basefee) in
         [(1, 1, 0), (9, 2, 3), (10, 0, 3), (3, 3, 3), (4, 3, 3)]
     {
-        for assertion_fails in [false, true] {
-            let mut suffix = vec![frame(FrameMode::Sender, BODY)];
-            if assertion_fails {
-                suffix.push(frame(FrameMode::Assert, OTHER));
-            }
-            let mut case = base_case(
-                &format!(
-                    "paid_budget_{budget_per_max_gas}_priority_{priority}_base_{basefee}_assert_{assertion_fails}"
-                ),
-                &[0x60, 42, 0x5f, 0x55, 0x00],
-                &revert,
-                suffix,
-            );
-            case.basefee = basefee;
-            case.tx.fees.max_fee =
-                U256::from(FrameGas::calculate(&case.tx, version).unwrap().maximum)
-                    * U256::from(budget_per_max_gas);
-            case.tx.fees.max_priority_fee_per_gas = U256::from(priority);
-            cases.push(case);
-        }
+        let suffix = vec![frame(FrameMode::Sender, BODY)];
+        let mut case = base_case(
+            &format!("paid_budget_{budget_per_max_gas}_priority_{priority}_base_{basefee}"),
+            &[0x60, 42, 0x5f, 0x55, 0x00],
+            &revert,
+            suffix,
+        );
+        case.basefee = basefee;
+        case.tx.fees.max_fee = U256::from(FrameGas::calculate(&case.tx, version).unwrap().maximum)
+            * U256::from(budget_per_max_gas);
+        case.tx.fees.max_priority_fee_per_gas = U256::from(priority);
+        cases.push(case);
     }
     for values in [vec![0], vec![0, 7], vec![0, 1], vec![0, 7, 0], vec![1, 0, 7], vec![1, 0]] {
         let suffix = values
@@ -316,28 +276,23 @@ fn additional_cases() -> Vec<Case> {
         case.tx.fees.max_priority_fee_per_gas = U256::from(1);
         cases.push(case);
     }
-    for assertion_fails in [false, true] {
-        let mut payer = frame(FrameMode::Verify, OTHER);
-        payer.flags = 1;
-        let mut suffix = vec![payer, frame(FrameMode::Sender, BODY)];
-        if assertion_fails {
-            // APPROVE is forbidden in ASSERT, so the payer contract also supplies
-            // a deterministic failing assertion after its successful payment prefix.
-            suffix.push(frame(FrameMode::Assert, OTHER));
-        }
-        let mut case = base_case(
-            &format!("external_payer_assert_{assertion_fails}"),
-            &[0x60, 42, 0x5f, 0x55, 0x00],
-            &[0x60, 1, 0x5f, 0x5f, 0xaa],
-            suffix,
-        );
-        case.sender_code = Bytes::from_static(&[0x60, 2, 0x5f, 0x5f, 0xaa]);
-        case.tx.fees.max_fee =
-            U256::from(FrameGas::calculate(&case.tx, version).unwrap().maximum) * U256::from(9);
-        case.tx.fees.max_priority_fee_per_gas = U256::from(2);
-        case.basefee = 3;
-        cases.push(case);
-    }
+
+    let mut payer = frame(FrameMode::Verify, OTHER);
+    payer.flags = 1;
+    let suffix = vec![payer, frame(FrameMode::Sender, BODY)];
+    let mut case = base_case(
+        "external_payer",
+        &[0x60, 42, 0x5f, 0x55, 0x00],
+        &[0x60, 1, 0x5f, 0x5f, 0xaa],
+        suffix,
+    );
+    case.sender_code = Bytes::from_static(&[0x60, 2, 0x5f, 0x5f, 0xaa]);
+    case.tx.fees.max_fee =
+        U256::from(FrameGas::calculate(&case.tx, version).unwrap().maximum) * U256::from(9);
+    case.tx.fees.max_priority_fee_per_gas = U256::from(2);
+    case.basefee = 3;
+    cases.push(case);
+
     let mut first = frame(FrameMode::Sender, BODY);
     first.flags = 4;
     let mut failing = frame(FrameMode::Sender, OTHER);
@@ -414,7 +369,7 @@ fn assert_native_case(case: &Case, result: &Outcome) {
     let mut executions = vec![107; case.tx.frames.len()];
     let mut state = vec![0; case.tx.frames.len()];
     let mut outputs = vec![Bytes::new(); case.tx.frames.len()];
-    let mut receipt_logs = vec![Vec::new(); case.tx.frames.len()];
+    let receipt_logs = vec![Vec::new(); case.tx.frames.len()];
     let mut accounts = prestate(case);
     let keys = case.tx.nonce_keys.as_deref().unwrap_or_default();
     if keys.is_empty() {
@@ -434,21 +389,15 @@ fn assert_native_case(case: &Case, result: &Outcome) {
         }
     }
     let name = case.name.as_str();
-    let mut success = true;
+    let success = true;
     let mut raw_refund = 0;
-    let payer = if name.starts_with("external_payer_") { OTHER } else { SENDER };
-    if name.starts_with("external_payer_") {
+    let payer = if name == "external_payer" { OTHER } else { SENDER };
+    if name == "external_payer" {
         executions[1] = 3_007;
         executions[2] = 15_105;
         state[2] = slot_cost;
-        if name.ends_with("true") {
-            success = false;
-            statuses[3] = FrameStatus::Failure;
-            executions[3] = case.tx.frames[3].limits.execution;
-            state[2] = 0;
-        } else {
-            put_storage(&mut accounts, BODY, U256::ZERO, U256::from(42));
-        }
+
+        put_storage(&mut accounts, BODY, U256::ZERO, U256::from(42));
     } else if name.starts_with("storage_ownership_") {
         // Only the first frame has a slot-creation reservoir. A later attempt to
         // recreate a cleared slot fails its independent state-gas budget.
@@ -529,150 +478,11 @@ fn assert_native_case(case: &Case, result: &Outcome) {
         accounts.get_mut(&BODY).unwrap().nonce = 1;
     } else if name == "sstore" || name.starts_with("paid_budget_") {
         executions[1] = 15_105;
-        if name.ends_with("assert_true") {
-            success = false;
-            statuses[2] = FrameStatus::Failure;
-            executions[2] = 3_004;
-        } else {
-            state[1] = slot_cost;
-            put_storage(&mut accounts, BODY, U256::ZERO, U256::from(42));
-        }
-    } else if name == "assertion_revert" {
-        success = false;
-        executions[1..].copy_from_slice(&[15_105, 3_004, 0]);
-        statuses[2] = FrameStatus::Failure;
-        statuses[3] = FrameStatus::SkippedAtomicBatch;
-    } else if name == "assertion_trace" {
-        executions[1..].copy_from_slice(&[15_105, 3_118]);
+
         state[1] = slot_cost;
-        outputs[2] = word(U256::from(1));
         put_storage(&mut accounts, BODY, U256::ZERO, U256::from(42));
-    } else if name.starts_with("txtrace_net_changes_")
-        || name.starts_with("txtrace_scalar_rejects_")
-        || name.starts_with("eventdatacopy_")
-        || name == "old_eventdatacopy_byte_is_undefined"
-    {
-        executions[1] = 29_292 + gp.keccak256_word_cost(1);
-        success = case.expected_success.unwrap();
-        if success {
-            let created = BODY.create(0);
-            state[1] = create_cost + slot_cost;
-            accounts.get_mut(&BODY).unwrap().nonce = 1;
-            accounts.insert(
-                created,
-                Account {
-                    nonce: 1,
-                    code_hash: alloy_primitives::keccak256([0]),
-                    ..Default::default()
-                },
-            );
-            put_storage(&mut accounts, BODY, U256::ZERO, U256::from(42));
-            let value = case.tx.frames[1].value;
-            if !value.is_zero() {
-                accounts.get_mut(&SENDER).unwrap().balance -= value;
-                accounts.get_mut(&BODY).unwrap().balance += value;
-                receipt_logs[1].push(Log::new_unchecked(
-                    SYSTEM_ADDRESS,
-                    vec![
-                        EIP7708_TRANSFER_TOPIC,
-                        B256::left_padding_from(SENDER.as_slice()),
-                        B256::left_padding_from(BODY.as_slice()),
-                    ],
-                    word(value),
-                ));
-            }
-            receipt_logs[1].push(Log::new_unchecked(
-                BODY,
-                [0x11, 0x22, 0x33, 0x44].map(|topic| B256::from(U256::from(topic))).to_vec(),
-                word(U256::from(0xab)),
-            ));
-            if name.starts_with("txtrace_net_changes_") {
-                let selector = case.other[3];
-                executions[2] = 3_119;
-                let mut nonce_addresses = vec![BODY, created];
-                if keys.is_empty() {
-                    nonce_addresses.push(SENDER);
-                }
-                nonce_addresses.sort_unstable();
-                let mut slots = vec![(BODY, U256::ZERO, U256::from(42))];
-                if let Some(&key) = keys.first() {
-                    slots.push((NONCE_MANAGER, nonce_slot(SENDER, key), U256::from(1)));
-                }
-                slots.sort_unstable();
-                let expected = match selector {
-                    0 => U256::from(2),
-                    1 => U256::from(slots.len()),
-                    2 => U256::from(1),
-                    3 => U256::from(nonce_addresses.len()),
-                    4 => address_word(SENDER),
-                    5 => U256::from(1_000_000_000),
-                    6 => U256::from(999_999_993),
-                    7 => address_word(slots[0].0),
-                    8 => U256::ZERO,
-                    9 => slots[0].2,
-                    0x0a => slots[0].1,
-                    0x0b => address_word(created),
-                    0x0c => U256::from_be_bytes(alloy_primitives::KECCAK256_EMPTY.0),
-                    0x0d => U256::from_be_bytes(alloy_primitives::keccak256([0]).0),
-                    0x0e => address_word(nonce_addresses[0]),
-                    0x0f => U256::ZERO,
-                    0x10 => U256::from(1),
-                    0x11 => U256::from(2),
-                    0x12 => address_word(BODY),
-                    0x13 => U256::from(4),
-                    0x14..=0x17 => {
-                        U256::from([0x11, 0x22, 0x33, 0x44][usize::from(selector - 0x14)])
-                    }
-                    0x18 => U256::from(32),
-                    0x19 => U256::ZERO,
-                    0x1a => address_word(SENDER),
-                    _ => unreachable!(),
-                };
-                outputs[2] = word(expected);
-            } else {
-                let memory = U256::from_be_slice(&case.other[67..99]);
-                let len = U256::from_be_slice(&case.other[1..33]).to::<usize>();
-                executions[2] = 3_026 + 3 * len.div_ceil(32) as u64;
-                let mut output = vec![0; 64];
-                if len != 0 {
-                    output[memory.to::<usize>() + 31] = 0xab;
-                }
-                outputs[2] = output.into();
-            }
-        } else {
-            statuses[2] = FrameStatus::Failure;
-            executions[2] = case.tx.frames[2].limits.execution;
-        }
-    } else if name.starts_with("txtrace_") {
-        let selector = case.other[2];
-        success = !matches!(selector, 4..=6 | 0x0b..=0x0d | 0x16 | 0x17 | 0x1b);
-        executions[1] = 16_508;
-        if success {
-            executions[2] = 3_118;
-            state[1] = slot_cost;
-            put_storage(&mut accounts, BODY, U256::ZERO, U256::from(42));
-            receipt_logs[1].push(Log::new_unchecked(
-                BODY,
-                vec![B256::from(U256::from(9)), B256::from(U256::from(7))],
-                word(U256::from(0xab)),
-            ));
-            outputs[2] = word(match selector {
-                0 | 2 | 8 | 0x0a | 0x0f | 0x19 => U256::ZERO,
-                1 | 3 | 0x10 | 0x11 => U256::from(1),
-                7 | 0x12 => address_word(BODY),
-                9 => U256::from(42),
-                0x0e | 0x1a => address_word(SENDER),
-                0x13 => U256::from(2),
-                0x14 => U256::from(9),
-                0x15 => U256::from(7),
-                0x18 => U256::from(32),
-                _ => unreachable!(),
-            });
-        } else {
-            statuses[2] = FrameStatus::Failure;
-            executions[2] = case.tx.frames[2].limits.execution;
-        }
     }
+
     assert_eq!(result.success, success, "{}", case.name);
     assert_eq!(result.payer, payer, "{}", case.name);
     assert_eq!(result.receipts.len(), case.tx.frames.len(), "{}", case.name);
@@ -736,10 +546,7 @@ fn assert_native_case(case: &Case, result: &Outcome) {
 #[test]
 fn native_frame_execution_matches_explicit_protocol_expectations() {
     let cases = cases();
-    for case in cases.iter().filter(|case| {
-        case.tx.frames.iter().all(|frame| frame.mode != FrameMode::Assert)
-            && case.tx.nonce_keys.as_ref().is_none_or(Vec::is_empty)
-    }) {
+    for case in cases.iter().filter(|case| case.tx.nonce_keys.as_ref().is_none_or(Vec::is_empty)) {
         let result = native(case);
         if case.expected_valid {
             assert_native_case(
@@ -773,13 +580,12 @@ mod sequences {
     use std::sync::{Arc, Mutex};
 
     const HALT: Address = Address::with_last_byte(0xb1);
-    const ASSERTION: Address = Address::with_last_byte(0xc0);
 
     fn frame(mode: FrameMode, target: Address, flags: u8) -> Frame {
         Frame { flags, ..common::frame(mode, target) }
     }
 
-    fn evm(assertion_fails: bool) -> Evm<'static, BaseEvmTypes> {
+    fn evm() -> Evm<'static, BaseEvmTypes> {
         // Store calldata[0] and emit a log, then revert when calldata[32] is nonzero.
         // Failed writes/logs must disappear, including when a surrounding atomic batch fails later.
         let body = [
@@ -790,7 +596,6 @@ mod sequences {
             (SENDER, APPROVE_BOTH),
             (BODY, &body),
             (HALT, &[0xfe]),
-            (ASSERTION, if assertion_fails { &[0x5f, 0x5f, 0xfd][..] } else { &[0x00] }),
         ]);
         common::evm(db)
     }
@@ -851,177 +656,154 @@ mod sequences {
         // halt. Two link bits form every contiguous atomic partition of those actions.
         for actions in 0usize..64 {
             for links in 0usize..4 {
-                // No assertions, two passing assertions, or first assertion fails and second is
-                // skipped.
-                for assertions in [0] {
-                    for keyed in [false] {
-                        let label = format!(
-                            "actions={actions}, links={links}, assertions={assertions}, keyed={keyed}"
+                for keyed in [false] {
+                    let label = format!("actions={actions}, links={links}, keyed={keyed}");
+                    let choices = [actions & 3, (actions >> 2) & 3, (actions >> 4) & 3];
+                    let mut frames = vec![frame(FrameMode::Verify, SENDER, 3)];
+                    for (i, &choice) in choices.iter().enumerate() {
+                        let atomic = i < 2 && links & (1 << i) != 0;
+                        let mut f = frame(
+                            FrameMode::Sender,
+                            if choice == 3 { HALT } else { BODY },
+                            if atomic { 4 } else { 0 },
                         );
-                        let choices = [actions & 3, (actions >> 2) & 3, (actions >> 4) & 3];
-                        let mut frames = vec![frame(FrameMode::Verify, SENDER, 3)];
-                        for (i, &choice) in choices.iter().enumerate() {
-                            let atomic = i < 2 && links & (1 << i) != 0;
-                            let mut f = frame(
-                                FrameMode::Sender,
-                                if choice == 3 { HALT } else { BODY },
-                                if atomic { 4 } else { 0 },
-                            );
-                            if choice != 3 {
-                                let mut data = [0; 64];
-                                data[31] = if choice == 0 { 0 } else { 1 };
-                                data[63] = u8::from(choice == 2);
-                                f.data = Bytes::copy_from_slice(&data);
-                            }
-                            frames.push(f);
+                        if choice != 3 {
+                            let mut data = [0; 64];
+                            data[31] = if choice == 0 { 0 } else { 1 };
+                            data[63] = u8::from(choice == 2);
+                            f.data = Bytes::copy_from_slice(&data);
                         }
-                        if assertions != 0 {
-                            frames.extend(vec![frame(FrameMode::Assert, ASSERTION, 0); 2]);
-                        }
-                        let tx = common::recovered(TxEip8141 {
-                            nonce_keys: Some(if keyed { vec![U256::from(1)] } else { vec![] }),
-                            ..common::payload(frames)
-                        });
-                        let mut plain_evm = evm(assertions == 2);
-                        let plain = plain_evm
-                            .transact(&tx)
-                            .unwrap_or_else(|error| panic!("{label}: {error:?}"))
-                            .detach();
-                        let mut inspected_evm = evm(assertions == 2);
-                        // Admission must leave neither a nonce increment nor warmth/gas effects in
-                        // the subsequent full transaction on the same EVM
-                        // instance.
-                        assert!(
-                            inspected_evm.validate_frame_prefix(&tx, 1).unwrap().sender_approved,
-                            "{label}"
-                        );
-                        let hooks = Arc::new(Mutex::new(Hooks::default()));
-                        inspected_evm.set_inspector(Observe(hooks.clone()));
-                        let inspected = inspected_evm.transact(&tx).unwrap().detach();
-                        assert_eq!(plain, inspected, "{label}");
-
-                        let outcome = plain.result.frame.as_ref().unwrap();
-                        let mut statuses = vec![FrameStatus::Success; outcome.receipts.len()];
-                        let mut rolled_back = vec![false; outcome.receipts.len()];
-                        let mut live_logs = [false; 3];
-                        let mut value = 0;
-                        let mut start = 0;
-                        while start < 3 {
-                            let mut end = start;
-                            while end < 2 && links & (1 << end) != 0 {
-                                end += 1;
-                            }
-                            let before = value;
-                            for i in start..=end {
-                                if choices[i] >= 2 {
-                                    statuses[i + 1] = FrameStatus::Failure;
-                                    // Roll back earlier successes in this group and skip its
-                                    // suffix.
-                                    value = before;
-                                    for j in start..i {
-                                        rolled_back[j + 1] = true;
-                                        live_logs[j] = false;
-                                    }
-                                    statuses[i + 2..end + 2].fill(FrameStatus::SkippedAtomicBatch);
-                                    break;
-                                }
-                                value = choices[i];
-                                live_logs[i] = true;
-                            }
-                            start = end + 1;
-                        }
-                        if assertions == 2 {
-                            value = 0;
-                            live_logs.fill(false);
-                            rolled_back[1..4].fill(true);
-                            statuses[4] = FrameStatus::Failure;
-                            statuses[5] = FrameStatus::SkippedAtomicBatch;
-                        }
-                        assert_eq!(
-                            stored(&plain.pending_state, BODY, U256::ZERO),
-                            U256::from(value),
-                            "{label}"
-                        );
-                        assert_eq!(
-                            outcome.receipts.iter().map(|r| r.status).collect::<Vec<_>>(),
-                            statuses,
-                            "{label}"
-                        );
-                        assert_eq!(outcome.rolled_back, rolled_back, "{label}");
-                        assert_eq!(
-                            outcome.assertion_failure,
-                            (assertions == 2).then_some(4),
-                            "{label}"
-                        );
-                        assert_eq!(plain.result.status, assertions != 2, "{label}");
-                        assert_eq!(
-                            outcome.receipts.iter().map(|r| r.logs.len()).sum::<usize>(),
-                            live_logs.iter().filter(|&&live| live).count(),
-                            "{label}"
-                        );
-                        for (receipt, &rolled) in outcome.receipts.iter().zip(&rolled_back) {
-                            if rolled || receipt.status != FrameStatus::Success {
-                                assert_eq!(receipt.gas_used.state, 0, "{label}");
-                                assert!(receipt.logs.is_empty(), "{label}");
-                            }
-                            if receipt.status == FrameStatus::SkippedAtomicBatch {
-                                assert_eq!(receipt.gas_used.execution, 0, "{label}");
-                            }
-                        }
-                        let intrinsic = FrameGas::calculate(
-                            tx.inner().as_eip8141().unwrap(),
-                            plain_evm.version(),
-                        )
-                        .unwrap()
-                        .intrinsic;
-                        assert_eq!(
-                            plain.result.state_gas_spent,
-                            outcome.receipts.iter().map(|r| r.gas_used.state).sum::<u64>(),
-                            "{label}"
-                        );
-                        assert_eq!(
-                            plain.result.total_gas_spent,
-                            intrinsic
-                                + outcome
-                                    .receipts
-                                    .iter()
-                                    .map(|r| r.gas_used.execution + r.gas_used.state)
-                                    .sum::<u64>(),
-                            "{label}"
-                        );
-                        assert_eq!(
-                            plain.pending_state.account_info(&SENDER).unwrap().nonce,
-                            u64::from(!keyed),
-                            "{label}"
-                        );
-                        if keyed {
-                            assert_eq!(
-                                stored(
-                                    &plain.pending_state,
-                                    NONCE_MANAGER,
-                                    nonce_slot(SENDER, U256::from(1))
-                                ),
-                                U256::from(1),
-                                "{label}"
-                            );
-                        }
-                        let hooks = hooks.lock().unwrap();
-                        assert_eq!(hooks.calls, hooks.ends, "{label}");
-                        assert_eq!(
-                            hooks.frames,
-                            (0..outcome.receipts.len()).collect::<Vec<_>>(),
-                            "{label}"
-                        );
-                        assert_eq!(
-                            hooks.calls,
-                            statuses
-                                .iter()
-                                .filter(|&&status| status != FrameStatus::SkippedAtomicBatch)
-                                .count(),
-                            "{label}"
-                        );
-                        cases += 1;
+                        frames.push(f);
                     }
+                    let tx = common::recovered(TxEip8141 {
+                        nonce_keys: Some(if keyed { vec![U256::from(1)] } else { vec![] }),
+                        ..common::payload(frames)
+                    });
+                    let mut plain_evm = evm();
+                    let plain = plain_evm
+                        .transact(&tx)
+                        .unwrap_or_else(|error| panic!("{label}: {error:?}"))
+                        .detach();
+                    let mut inspected_evm = evm();
+                    // Admission must leave neither a nonce increment nor warmth/gas effects in
+                    // the subsequent full transaction on the same EVM
+                    // instance.
+                    assert!(
+                        inspected_evm.validate_frame_prefix(&tx, 1).unwrap().sender_approved,
+                        "{label}"
+                    );
+                    let hooks = Arc::new(Mutex::new(Hooks::default()));
+                    inspected_evm.set_inspector(Observe(hooks.clone()));
+                    let inspected = inspected_evm.transact(&tx).unwrap().detach();
+                    assert_eq!(plain, inspected, "{label}");
+
+                    let outcome = plain.result.frame.as_ref().unwrap();
+                    let mut statuses = vec![FrameStatus::Success; outcome.receipts.len()];
+                    let mut rolled_back = vec![false; outcome.receipts.len()];
+                    let mut live_logs = [false; 3];
+                    let mut value = 0;
+                    let mut start = 0;
+                    while start < 3 {
+                        let mut end = start;
+                        while end < 2 && links & (1 << end) != 0 {
+                            end += 1;
+                        }
+                        let before = value;
+                        for i in start..=end {
+                            if choices[i] >= 2 {
+                                statuses[i + 1] = FrameStatus::Failure;
+                                // Roll back earlier successes in this group and skip its
+                                // suffix.
+                                value = before;
+                                for j in start..i {
+                                    rolled_back[j + 1] = true;
+                                    live_logs[j] = false;
+                                }
+                                statuses[i + 2..end + 2].fill(FrameStatus::SkippedAtomicBatch);
+                                break;
+                            }
+                            value = choices[i];
+                            live_logs[i] = true;
+                        }
+                        start = end + 1;
+                    }
+                    assert_eq!(
+                        stored(&plain.pending_state, BODY, U256::ZERO),
+                        U256::from(value),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        outcome.receipts.iter().map(|r| r.status).collect::<Vec<_>>(),
+                        statuses,
+                        "{label}"
+                    );
+                    assert_eq!(outcome.rolled_back, rolled_back, "{label}");
+                    assert!(plain.result.status, "{label}");
+                    assert_eq!(
+                        outcome.receipts.iter().map(|r| r.logs.len()).sum::<usize>(),
+                        live_logs.iter().filter(|&&live| live).count(),
+                        "{label}"
+                    );
+                    for (receipt, &rolled) in outcome.receipts.iter().zip(&rolled_back) {
+                        if rolled || receipt.status != FrameStatus::Success {
+                            assert_eq!(receipt.gas_used.state, 0, "{label}");
+                            assert!(receipt.logs.is_empty(), "{label}");
+                        }
+                        if receipt.status == FrameStatus::SkippedAtomicBatch {
+                            assert_eq!(receipt.gas_used.execution, 0, "{label}");
+                        }
+                    }
+                    let intrinsic =
+                        FrameGas::calculate(tx.inner().as_eip8141().unwrap(), plain_evm.version())
+                            .unwrap()
+                            .intrinsic;
+                    assert_eq!(
+                        plain.result.state_gas_spent,
+                        outcome.receipts.iter().map(|r| r.gas_used.state).sum::<u64>(),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        plain.result.total_gas_spent,
+                        intrinsic
+                            + outcome
+                                .receipts
+                                .iter()
+                                .map(|r| r.gas_used.execution + r.gas_used.state)
+                                .sum::<u64>(),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        plain.pending_state.account_info(&SENDER).unwrap().nonce,
+                        u64::from(!keyed),
+                        "{label}"
+                    );
+                    if keyed {
+                        assert_eq!(
+                            stored(
+                                &plain.pending_state,
+                                NONCE_MANAGER,
+                                nonce_slot(SENDER, U256::from(1))
+                            ),
+                            U256::from(1),
+                            "{label}"
+                        );
+                    }
+                    let hooks = hooks.lock().unwrap();
+                    assert_eq!(hooks.calls, hooks.ends, "{label}");
+                    assert_eq!(
+                        hooks.frames,
+                        (0..outcome.receipts.len()).collect::<Vec<_>>(),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        hooks.calls,
+                        statuses
+                            .iter()
+                            .filter(|&&status| status != FrameStatus::SkippedAtomicBatch)
+                            .count(),
+                        "{label}"
+                    );
+                    cases += 1;
                 }
             }
         }
