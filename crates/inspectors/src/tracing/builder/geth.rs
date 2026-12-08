@@ -491,7 +491,7 @@ impl<'a> GethTraceBuilder<'a> {
         prestate_config: &PreStateConfig,
         db: &mut dyn DynDatabase,
     ) -> DbResult<PreStateFrame> {
-        Self::prestate_from_state(result, prestate_config, db)
+        Self::prestate_from_state(result, prestate_config, db, self.features)
     }
 
     /// Builds prestate output directly from the execution state, without a call arena.
@@ -499,13 +499,26 @@ impl<'a> GethTraceBuilder<'a> {
         TxResultWithState { pending_state, .. }: &TxResultWithState<T>,
         prestate_config: &PreStateConfig,
         db: &mut dyn DynDatabase,
+        features: EvmFeatures,
     ) -> DbResult<PreStateFrame> {
         let code_enabled = prestate_config.code_enabled();
         let storage_enabled = prestate_config.storage_enabled();
         if prestate_config.is_diff_mode() {
-            Self::geth_prestate_diff_traces(pending_state, db, code_enabled, storage_enabled)
+            Self::geth_prestate_diff_traces(
+                pending_state,
+                db,
+                code_enabled,
+                storage_enabled,
+                features.contains(EvmFeatures::EIP8298),
+            )
         } else {
-            Self::geth_prestate_pre_traces(pending_state, db, code_enabled, storage_enabled)
+            Self::geth_prestate_pre_traces(
+                pending_state,
+                db,
+                code_enabled,
+                storage_enabled,
+                features.contains(EvmFeatures::EIP8298),
+            )
         }
     }
 
@@ -514,6 +527,7 @@ impl<'a> GethTraceBuilder<'a> {
         db: &mut dyn DynDatabase,
         code_enabled: bool,
         storage_enabled: bool,
+        eip8298: bool,
     ) -> DbResult<PreStateFrame> {
         let mut prestate = PreStateMode::default();
 
@@ -529,7 +543,7 @@ impl<'a> GethTraceBuilder<'a> {
             let code = if code_enabled { load_account_code(db, &db_acc)? } else { None };
             let mut acc_state = account_state(&db_acc, code);
 
-            if self.features.contains(EvmFeatures::EIP8298) {
+            if eip8298 {
                 acc_state.code_hash = (!db_acc.is_empty_code_hash()).then_some(db_acc.code_hash);
             }
 
@@ -551,6 +565,7 @@ impl<'a> GethTraceBuilder<'a> {
         db: &mut dyn DynDatabase,
         code_enabled: bool,
         storage_enabled: bool,
+        eip8298: bool,
     ) -> DbResult<PreStateFrame> {
         let mut state_diff = DiffMode::default();
         let mut empty_before = AddressSet::default();
@@ -579,7 +594,7 @@ impl<'a> GethTraceBuilder<'a> {
 
             let mut pre_state = account_state(&db_acc, pre_code);
 
-            if self.features.contains(EvmFeatures::EIP8298) {
+            if eip8298 {
                 pre_state.code_hash = (!db_acc.is_empty_code_hash()).then_some(db_acc.code_hash);
                 // Empty hashes are omitted in prestate, but signal code removal in poststate.
                 post_state.code_hash =
@@ -682,7 +697,7 @@ impl<'a> GethTraceBuilder<'a> {
             Some(root)
         };
 
-        let mut frames: Vec<PendingCallFrame<Erc7562Frame>> = Vec::with_capacity(self.nodes.len());
+        let mut frames = Vec::<(bool, Erc7562Frame)>::with_capacity(self.nodes.len());
 
         for (idx, node) in self.nodes.iter().enumerate() {
             let trace = &node.trace;
@@ -787,7 +802,7 @@ impl<'a> GethTraceBuilder<'a> {
 
             let include_logs = include_logs
                 && (trace.frame_transaction_root || !trace.is_error())
-                && node.parent.is_none_or(|parent| frames[parent].logs_visible);
+                && node.parent.is_none_or(|parent| frames[parent].0);
             let call_frame = if idx == 0 {
                 top_call.take().unwrap()
             } else {
@@ -796,9 +811,9 @@ impl<'a> GethTraceBuilder<'a> {
 
             let call_frame_type = Self::convert_call_kind(node.kind());
 
-            frames.push(PendingCallFrame {
-                logs_visible: include_logs,
-                frame: Erc7562Frame {
+            frames.push((
+                include_logs,
+                Erc7562Frame {
                     call_frame_type,
                     from: call_frame.from,
                     gas: call_frame.gas.to(),
@@ -818,17 +833,17 @@ impl<'a> GethTraceBuilder<'a> {
                     keccak,
                     calls: vec![],
                 },
-            });
+            ));
         }
 
         // Assemble tree, see `geth_call_traces_inner` for the ordering logic
         loop {
-            let PendingCallFrame { mut frame, .. } = frames.pop().expect("call frames not empty");
+            let (_, mut frame) = frames.pop().expect("call frames not empty");
             let idx = frames.len();
             frame.calls.reverse();
             let node = &self.nodes[idx];
             if let Some(parent) = node.parent {
-                frames[parent].frame.calls.push(frame);
+                frames[parent].1.calls.push(frame);
             } else {
                 debug_assert!(frames.is_empty(), "only one root node has no parent");
                 return Ok(frame);
@@ -1013,7 +1028,8 @@ mod tests {
         );
 
         let frame =
-            GethTraceBuilder::geth_prestate_diff_traces(&state, &mut db, false, false).unwrap();
+            GethTraceBuilder::geth_prestate_diff_traces(&state, &mut db, false, false, false)
+                .unwrap();
 
         match frame {
             PreStateFrame::Diff(diff) => {
@@ -1042,7 +1058,8 @@ mod tests {
 
         let mut db = InMemoryDB::default();
         let frame =
-            GethTraceBuilder::geth_prestate_diff_traces(&state, &mut db, true, false).unwrap();
+            GethTraceBuilder::geth_prestate_diff_traces(&state, &mut db, true, false, false)
+                .unwrap();
 
         match frame {
             PreStateFrame::Diff(diff) => {
@@ -1087,7 +1104,8 @@ mod tests {
         let extension = |bytes: &[u8]| Some(AccountExtension::copy_from_slice(bytes));
 
         let PreStateFrame::Default(pre) =
-            GethTraceBuilder::geth_prestate_pre_traces(&state, &mut db, false, false).unwrap()
+            GethTraceBuilder::geth_prestate_pre_traces(&state, &mut db, false, false, false)
+                .unwrap()
         else {
             panic!("expected default prestate frame")
         };
@@ -1097,7 +1115,8 @@ mod tests {
         assert!(!pre.0.contains_key(&registered));
 
         let PreStateFrame::Diff(diff) =
-            GethTraceBuilder::geth_prestate_diff_traces(&state, &mut db, false, false).unwrap()
+            GethTraceBuilder::geth_prestate_diff_traces(&state, &mut db, false, false, false)
+                .unwrap()
         else {
             panic!("expected diff prestate frame")
         };
@@ -1135,7 +1154,7 @@ mod tests {
         let mut db = FailingDb::new(error.clone());
 
         assert!(matches!(
-            GethTraceBuilder::geth_prestate_pre_traces(&state, &mut db, false, false),
+            GethTraceBuilder::geth_prestate_pre_traces(&state, &mut db, false, false, false),
             Err(err) if err == error
         ));
     }
@@ -1171,9 +1190,14 @@ mod tests {
         }
 
         for code_enabled in [false, true] {
-            let frame =
-                GethTraceBuilder::geth_prestate_pre_traces(&state, &mut db, code_enabled, false)
-                    .unwrap();
+            let frame = GethTraceBuilder::geth_prestate_pre_traces(
+                &state,
+                &mut db,
+                code_enabled,
+                false,
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 frame,
                 PreStateFrame::Default(PreStateMode(BTreeMap::from([
@@ -1197,7 +1221,6 @@ mod tests {
         let address = Address::with_last_byte(1);
         let code = Bytecode::new_legacy(Bytes::from_static(&[op::STOP]));
         let original = AccountInfo::default().with_nonce(1).with_code(code.clone());
-        let builder = GethTraceBuilder::new(Vec::new()).with_features(EvmFeatures::EIP8298);
 
         for code_enabled in [false, true] {
             for next_code in [
@@ -1210,10 +1233,14 @@ mod tests {
                 db.insert_account_info(&address, original.clone());
                 let mut state = PendingState::default();
                 state.insert_account(address, Some(original.clone()), Some(current.clone()));
-                let PreStateFrame::Diff(diff) = builder
-                    .geth_prestate_diff_traces(&state, &mut db, code_enabled, false)
-                    .unwrap()
-                else {
+                let PreStateFrame::Diff(diff) = GethTraceBuilder::geth_prestate_diff_traces(
+                    &state,
+                    &mut db,
+                    code_enabled,
+                    false,
+                    true,
+                )
+                .unwrap() else {
                     panic!("expected diff prestate frame")
                 };
                 if current.code_hash == original.code_hash {

@@ -11,11 +11,12 @@ use alloy_rpc_types_trace::geth::{
     mux::{MuxConfig, MuxFrame},
 };
 use evm2::{
-    DatabaseError, EvmTypes, EvmTypesHost, Inspector, InspectorConfig, TxResultWithState,
+    DatabaseError, EvmFeatures, EvmTypes, EvmTypesHost, Inspector, InspectorConfig,
+    TxResultWithState,
     env::BlockEnv,
     ethereum::eip8141::FrameGas,
     evm::DynDatabase,
-    interpreter::{Interpreter, Message, MessageResult},
+    interpreter::{Host, Interpreter, Message, MessageResult},
 };
 use thiserror::Error;
 
@@ -30,6 +31,8 @@ pub struct MuxInspector {
     configs: Vec<(GethDebugBuiltInTracerType, TraceConfig)>,
     /// Tracers that run their own inspector, keyed by their tracer type.
     children: Vec<(GethDebugTracerType, DebugInspector)>,
+    /// Fork features needed by state-only prestate output, without recording calls.
+    features: EvmFeatures,
 }
 
 /// Holds all Geth supported trace configurations
@@ -117,7 +120,7 @@ impl MuxInspector {
             }
         });
 
-        Ok(Self { four_byte, tracing, configs, children })
+        Ok(Self { four_byte, tracing, configs, children, features: EvmFeatures::empty() })
     }
 
     /// Creates the inspector of a tracer that does not share the recording of the mux.
@@ -149,6 +152,7 @@ impl MuxInspector {
             tracing: self.tracing.clone(),
             configs: self.configs.clone(),
             children,
+            features: self.features,
         })
     }
 
@@ -174,6 +178,7 @@ impl MuxInspector {
     /// previous transaction, except the global state of JavaScript tracers, see
     /// [`DebugInspector::fuse`].
     pub fn fuse(&mut self) -> Result<(), Error> {
+        self.features = EvmFeatures::empty();
         if let Some(inspector) = &mut self.four_byte {
             core::mem::take(inspector);
         }
@@ -239,7 +244,7 @@ impl MuxInspector {
                     }
                 }
                 TraceConfig::PreState(config) => {
-                    GethTraceBuilder::prestate_from_state(result, config, db)?.into()
+                    GethTraceBuilder::prestate_from_state(result, config, db, self.features)?.into()
                 }
                 TraceConfig::FlatCall(flatcall_config) => {
                     if let Some(inspector) = &self.tracing {
@@ -307,6 +312,7 @@ impl<T: EvmTypes> Inspector<T> for MuxInspector {
         gas: &FrameGas,
         host: &mut T::Host<'_>,
     ) {
+        self.features = host.version().features;
         fan_out!(self.frame_transaction_start(tx, gas, host));
     }
 
@@ -372,6 +378,7 @@ impl<T: EvmTypes> Inspector<T> for MuxInspector {
         interp: &mut Interpreter<'_, '_, T>,
         message: &mut Message<T>,
     ) -> Option<MessageResult<T>> {
+        self.features = interp.version().features;
         fan_out!(self.call(interp, message));
         // Mux children observe the message. The shared tracing recorder never overrides it.
         None
@@ -393,6 +400,7 @@ impl<T: EvmTypes> Inspector<T> for MuxInspector {
         interp: &mut Interpreter<'_, '_, T>,
         message: &mut Message<T>,
     ) -> Option<MessageResult<T>> {
+        self.features = interp.version().features;
         fan_out!(self.create(interp, message));
         // Mux children observe the message. The shared tracing recorder never overrides it.
         None

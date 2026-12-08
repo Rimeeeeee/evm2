@@ -3591,13 +3591,13 @@ mod frames {
         unaffordable.value = U256::from(2_000_000_000u64);
         let tx = transaction(vec![frame(FrameMode::Verify, sender, 3), precompile, unaffordable]);
         let config = CallConfig { only_top_call: Some(true), with_log: Some(true) };
-        evm.set_inspector(DebugInspector::CallTracer(
-            TracingInspector::new(TracingInspectorConfig {
-                record_precompile_calls: true,
-                ..TracingInspectorConfig::all()
-            }),
-            config,
-        ));
+        evm.set_inspector(
+            DebugInspector::new(
+                serde_json::from_value(json!({ "tracer": "callTracer", "tracerConfig": config }))
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
         let result = evm.transact(&tx).unwrap().detach();
         let outcome = result.result.frame.as_ref().unwrap();
         let mut inspector = evm.clear_inspector_as::<DebugInspector>().unwrap();

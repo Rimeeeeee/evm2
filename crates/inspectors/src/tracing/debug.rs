@@ -17,7 +17,7 @@ use evm2::{
     env::BlockEnv,
     ethereum::eip8141::FrameGas,
     evm::DynDatabase,
-    interpreter::{Interpreter, Message, MessageResult},
+    interpreter::{Host, Interpreter, Message, MessageResult},
 };
 use thiserror::Error;
 
@@ -337,8 +337,8 @@ impl DebugInspector {
                     .geth_call_traces_with_result_gas(*config, &res.result)
                     .into()
             }
-            Self::PreStateTracer(_, config) => {
-                GethTraceBuilder::prestate_from_state(res, config, db)
+            Self::PreStateTracer(inspector, config) => {
+                GethTraceBuilder::prestate_from_state(res, config, db, inspector.features)
                     .map_err(DebugInspectorError::Database)?
                     .into()
             }
@@ -457,6 +457,9 @@ impl<T: EvmTypes> Inspector<T> for DebugInspector {
         gas: &FrameGas,
         host: &mut T::Host<'_>,
     ) {
+        if let Self::PreStateTracer(inspector, _) = self {
+            inspector.features = host.version().features;
+        }
         delegate!(self => inspector.frame_transaction_start(tx, gas, host))
     }
 
@@ -509,6 +512,9 @@ impl<T: EvmTypes> Inspector<T> for DebugInspector {
         interp: &mut Interpreter<'_, '_, T>,
         message: &mut Message<T>,
     ) -> Option<MessageResult<T>> {
+        if let Self::PreStateTracer(inspector, _) = self {
+            inspector.features = interp.version().features;
+        }
         delegate!(self => inspector.call(interp, message))
     }
 
@@ -526,6 +532,9 @@ impl<T: EvmTypes> Inspector<T> for DebugInspector {
         interp: &mut Interpreter<'_, '_, T>,
         message: &mut Message<T>,
     ) -> Option<MessageResult<T>> {
+        if let Self::PreStateTracer(inspector, _) = self {
+            inspector.features = interp.version().features;
+        }
         delegate!(self => inspector.create(interp, message))
     }
 

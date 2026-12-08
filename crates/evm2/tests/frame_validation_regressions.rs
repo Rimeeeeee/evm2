@@ -416,7 +416,7 @@ fn competing_errors_follow_static_preparation_order_and_valid_payload_reaches_db
     assert_static_error(
         "nonce keys before frame count",
         tx,
-        invalid(FrameTransactionError::TooManyNonceKeys),
+        invalid(FrameTransactionError::NoncePayloadMismatch),
     );
     let mut tx = payload();
     tx.frames[1].flags = 0x80;
@@ -424,16 +424,12 @@ fn competing_errors_follow_static_preparation_order_and_valid_payload_reaches_db
     assert_static_error(
         "nonce keys before structure",
         tx,
-        invalid(FrameTransactionError::TooManyNonceKeys),
+        invalid(FrameTransactionError::NoncePayloadMismatch),
     );
     let mut tx = payload();
     tx.nonce_keys = Some((1..=17).map(U256::from).collect());
     tx.nonce = u64::MAX;
-    assert_static_error(
-        "keys before sequence",
-        tx,
-        invalid(FrameTransactionError::TooManyNonceKeys),
-    );
+    assert_static_error("sequence before reserved nonce payload", tx, HandlerError::NonceOverflow);
     let mut tx = payload();
     tx.nonce = u64::MAX;
     tx.frames[1].limits.execution = u64::MAX;
@@ -632,9 +628,9 @@ fn frame_environment_errors_follow_validation_order() {
     tx.frames[1].flags = 4;
     tx.frames[1].value = U256::from(1);
     assert_static_error(
-        "value before assertion atomic flag",
+        "inactive assertions before value and atomic flags",
         tx,
-        invalid(FrameTransactionError::ValueTransferNotAllowed),
+        invalid(FrameTransactionError::AssertionsNotActive),
     );
 
     let mut tx = payload();

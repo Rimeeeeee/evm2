@@ -10,10 +10,7 @@ use alloy_eips::{
 use alloy_primitives::{Address, B256, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, recovered, set_version, stored};
 use evm2::{
-    BaseEvmTypes, Evm, EvmFeatures, SpecId,
-    bytecode::Bytecode,
-    evm::AccountInfo,
-    interpreter::InstrStop,
+    BaseEvmTypes, Evm, EvmFeatures,
     registry::{FrameTransactionError, HandlerError},
     version::GasId,
 };

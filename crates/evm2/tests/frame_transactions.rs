@@ -6,13 +6,11 @@ use alloy_consensus::{TxEip8141, TxLegacy, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
     eip8141::{Frame, FrameMode, FrameStatus},
-    eip8250::{NONCE_MANAGER, nonce_slot},
-    eip8272::{RECENT_ROOT_ADDRESS, RECENT_ROOT_CODE, RECENT_ROOT_CODE_HASH},
 };
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 use common::{
-    APPROVE_BOTH, BODY, CountingRunner, FailingDatabase, SENDER, frame, install_recent_root,
-    payload, recent_entry, recent_slot, recent_tuple, recovered, set_version, stored,
+    APPROVE_BOTH, BODY, CountingRunner, FailingDatabase, SENDER, frame, payload, recovered,
+    set_version, stored,
 };
 use evm2::{
     BaseEvmConfigSelector, BaseEvmTypes, Evm, EvmFeatures, EvmTypesHost, FrameTransactionResult,
@@ -23,10 +21,7 @@ use evm2::{
         TxEnvelope,
         eip8141::{FrameGas, FrameHandler},
     },
-    evm::{
-        AccountInfo, Bal, BalError, BlockAccessIndex, Db, InMemoryDB,
-        handler::DefaultTxHandlerHooks,
-    },
+    evm::{AccountInfo, Db, InMemoryDB, handler::DefaultTxHandlerHooks},
     interpreter::{GasTracker, InstrStop},
     registry::{FrameTransactionError, HandlerError, TxRegistry},
     version::GasId,
@@ -1075,10 +1070,10 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].data = vec![0, 1, 2, 0].into();
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
-    // The two nonce bytes and frame data contain four nonzero bytes and two zero bytes.
-    assert_eq!(gas.intrinsic, 12_565);
-    assert_eq!(gas.floor, 12_893);
-    assert_eq!(gas.maximum, 12_893);
+    // Only frame data is priced: two nonzero bytes and two zero bytes.
+    assert_eq!(gas.intrinsic, 12_523);
+    assert_eq!(gas.floor, 12_739);
+    assert_eq!(gas.maximum, 12_739);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;
         overflow.gas_params.set(multiplier, u32::MAX);

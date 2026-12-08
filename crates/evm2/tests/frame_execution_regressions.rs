@@ -1025,7 +1025,7 @@ mod sequences {
                 }
             }
         }
-        assert_eq!(cases, 1536);
+        assert_eq!(cases, 256);
     }
 }
 
