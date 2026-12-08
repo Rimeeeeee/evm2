@@ -12,7 +12,6 @@ use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
     eip8141::{FrameMode, FrameStatus},
-    eip8250::{NONCE_MANAGER, nonce_slot},
 };
 use alloy_primitives::{
     Address, B256, Bytes, KECCAK256_EMPTY, U256,
@@ -320,41 +319,19 @@ impl<T: EvmTypes> Evm<'_, T> {
         if payment && (old.payer.is_some() || (!old.sender_approved && !execution)) {
             return Err(InstrStop::Revert.into());
         }
-        let keys = rt.payload.nonce_keys.as_deref().filter(|keys| !keys.is_empty());
-        let sequence = rt.payload.nonce;
         let maximum = rt.max_cost;
         let mut charged = 0u64;
         let mut precharge = old.gas_pre_charge;
         if payment {
-            if let Some(keys) = keys {
-                for key in keys {
-                    let first = self
-                        .state
-                        .storage(&NONCE_MANAGER)?
-                        .into_slot(nonce_slot(sender, *key))?
-                        .current()
-                        .is_zero();
-                    if first {
-                        charged = charged
-                            .checked_add(
-                                self.version()
-                                    .gas_params
-                                    .get(crate::version::GasId::SstoreSetState),
-                            )
-                            .ok_or(InstrStop::OutOfGas)?;
-                    }
+            let empty = {
+                let account = self.state.account(&sender)?;
+                if account.nonce() == u64::MAX {
+                    return Err(InstrStop::OutOfGas.into());
                 }
-            } else {
-                let empty = {
-                    let account = self.state.account(&sender)?;
-                    if account.nonce() == u64::MAX {
-                        return Err(InstrStop::OutOfGas.into());
-                    }
-                    account.get().is_none_or(super::AccountInfo::is_empty)
-                };
-                if empty {
-                    charged = self.version().gas_params.new_account_state_gas();
-                }
+                account.get().is_none_or(super::AccountInfo::is_empty)
+            };
+            if empty {
+                charged = self.version().gas_params.new_account_state_gas();
             }
             let balance = self.state.account(&address)?.balance();
             if self.feature(EvmFeatures::BALANCE_CHECK) && balance < maximum {
@@ -363,18 +340,7 @@ impl<T: EvmTypes> Evm<'_, T> {
             if charged > state_left {
                 return Err(InstrStop::OutOfGas.into());
             }
-            if let Some(keys) = keys {
-                // MAX is the single-use marker: consuming it exhausts the selected keys.
-                let next = sequence.saturating_add(1);
-                for key in keys {
-                    self.state
-                        .storage(&NONCE_MANAGER)?
-                        .into_slot(nonce_slot(sender, *key))?
-                        .set(U256::from(next));
-                }
-            } else {
-                self.state.account(&sender)?.bump_nonce();
-            }
+            self.state.account(&sender)?.bump_nonce();
             let fees = self.feature(EvmFeatures::FEE_CHARGE);
             let top_up = !self.feature(EvmFeatures::BALANCE_CHECK)
                 && self.feature(EvmFeatures::BALANCE_TOP_UP);
@@ -553,6 +519,7 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
         T::TxEnvExt: Send,
         T::TxResultExt: Send,
         T::BlockEnvExt: Send,
+        'a: 'static,
     {
         self.assert_erased_send();
         let stack = self.async_stack();
@@ -561,9 +528,53 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
         // checked above. The reusable stack remains borrowed until the future is dropped.
         unsafe {
             r#async::on_fiber_result_with_stack(stack, move || {
-                let SendEvmRef { evm } = evm;
+                // Capture the verified wrapper rather than its non-Send inner field.
+                let SendEvmRef { evm } = { evm };
                 evm.validate_frame_prefix(tx, prefix_end)
             })
+        }
+    }
+}
+
+/// A proof-only instruction guard. Compiled runners are bypassed while this is active,
+/// so the same restrictions hold with an interpreter, JIT, or AOT configured on the node.
+pub(super) struct PureInspector<'a, T: EvmTypes> {
+    inner: Option<&'a mut dyn Inspector<T>>,
+}
+
+impl<'a, T: EvmTypes> PureInspector<'a, T> {
+    pub(super) fn new(inner: Option<&'a mut dyn Inspector<T>>) -> Self {
+        Self { inner }
+    }
+}
+
+impl<T: EvmTypes> Inspector<T> for PureInspector<'_, T> {
+    fn step(&mut self, interp: &mut crate::interpreter::Interpreter<'_, '_, T>) {
+        if let Some(inner) = &mut self.inner {
+            inner.step(interp);
+        }
+        let opcode = interp.opcode();
+        let allowed = matches!(opcode,
+            0x00..=0x0b | 0x10..=0x1e | 0x20 | 0x34..=0x39 | 0x3d..=0x3e
+            | 0x50..=0x53 | 0x56..=0x5b | 0x5e..=0x9f | 0xe6..=0xe8 | 0xf3 | 0xfa | 0xfd);
+        let invalid_call = if opcode == 0xfa {
+            interp.stack().iter().rev().nth(1).copied().is_some_and(|word| {
+                let target = Address::from_word(B256::from(word));
+                !interp.host().precompiles().contains(&target)
+                    || (target == Address::with_last_byte(1)
+                        && interp.host().feature(EvmFeatures::EIP8151))
+            })
+        } else {
+            false
+        };
+        if !allowed || invalid_call {
+            interp.set_stop(InstrStop::OpcodeNotFound);
+        }
+    }
+
+    fn step_end(&mut self, interp: &mut crate::interpreter::Interpreter<'_, '_, T>) {
+        if let Some(inner) = &mut self.inner {
+            inner.step_end(interp);
         }
     }
 }
@@ -617,48 +628,5 @@ mod tests {
             assert_eq!(runtime.tx_param(U256::from(removed), 0), None);
         }
         assert_eq!(runtime.tx_param(U256::from(7), 0), Some(U256::ZERO));
-    }
-}
-
-/// A proof-only instruction guard. Compiled runners are bypassed while this is active,
-/// so the same restrictions hold with an interpreter, JIT, or AOT configured on the node.
-pub(super) struct PureInspector<'a, T: EvmTypes> {
-    inner: Option<&'a mut dyn Inspector<T>>,
-}
-
-impl<'a, T: EvmTypes> PureInspector<'a, T> {
-    pub(super) fn new(inner: Option<&'a mut dyn Inspector<T>>) -> Self {
-        Self { inner }
-    }
-}
-
-impl<T: EvmTypes> Inspector<T> for PureInspector<'_, T> {
-    fn step(&mut self, interp: &mut crate::interpreter::Interpreter<'_, '_, T>) {
-        if let Some(inner) = &mut self.inner {
-            inner.step(interp);
-        }
-        let opcode = interp.opcode();
-        let allowed = matches!(opcode,
-            0x00..=0x0b | 0x10..=0x1e | 0x20 | 0x34..=0x39 | 0x3d..=0x3e
-            | 0x50..=0x53 | 0x56..=0x5b | 0x5e..=0x9f | 0xe6..=0xe8 | 0xf3 | 0xfa | 0xfd);
-        let invalid_call = if opcode == 0xfa {
-            interp.stack().iter().rev().nth(1).copied().is_some_and(|word| {
-                let target = Address::from_word(B256::from(word));
-                !interp.host().precompiles().contains(&target)
-                    || (target == Address::with_last_byte(1)
-                        && interp.host().feature(EvmFeatures::EIP8151))
-            })
-        } else {
-            false
-        };
-        if !allowed || invalid_call {
-            interp.set_stop(InstrStop::OpcodeNotFound);
-        }
-    }
-
-    fn step_end(&mut self, interp: &mut crate::interpreter::Interpreter<'_, '_, T>) {
-        if let Some(inner) = &mut self.inner {
-            inner.step_end(interp);
-        }
     }
 }

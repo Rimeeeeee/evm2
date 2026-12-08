@@ -91,7 +91,7 @@ fn leansphincs_known_answer_and_mutations_use_the_exact_verifier_abi() {
 
 #[test]
 fn contract_verification_is_charged_in_full_and_does_not_warm_the_body_target() {
-    let db = common::database_with_nonce_manager([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
+    let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
     let mut evm = common::evm(db);
     let tx = payload(vec![
         proof(VERIFIER, B256::ZERO, &[], 4000),
@@ -115,10 +115,7 @@ fn pure_verifiers_reject_context_state_calls_and_unknown_extensions() {
         // Supply operands so a missing purity guard cannot pass this test via stack underflow.
         let mut code = vec![0x5f; 7];
         code.extend_from_slice(&[opcode, 0x00]);
-        let db = common::database_with_nonce_manager([
-            (SENDER, APPROVE_BOTH),
-            (VERIFIER, code.as_slice()),
-        ]);
+        let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
         let tx = payload(vec![
             proof(VERIFIER, B256::ZERO, &[], 10000),
@@ -136,8 +133,7 @@ fn pure_verifiers_reject_context_state_calls_and_unknown_extensions() {
 fn zero_message_is_resolved_for_the_verifier_without_mutating_the_encoded_claim() {
     // Return failure unless CALLDATALOAD(32) is nonzero.
     let code = [0x60, 32, 0x35, 0x15, 0x60, 8, 0x57, 0x00, 0x5b, 0x5f, 0x5f, 0xfd];
-    let db =
-        common::database_with_nonce_manager([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
+    let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
     let mut evm = common::evm(db);
     let tx =
         payload(vec![proof(VERIFIER, B256::ZERO, &[], 10000), frame(FrameMode::Verify, SENDER)]);
@@ -150,8 +146,7 @@ fn zero_message_is_resolved_for_the_verifier_without_mutating_the_encoded_claim(
 fn proof_data_is_hidden_even_for_zero_length_copy() {
     // FRAMEDATACOPY(0,0,0,0), then approve payment and execution.
     let read = [0x5f, 0x5f, 0x5f, 0x5f, 0xb2, 0x60, 3, 0x5f, 0x5f, 0xaa];
-    let db =
-        common::database_with_nonce_manager([(SENDER, read.as_slice()), (VERIFIER, &[0x00][..])]);
+    let db = common::database([(SENDER, read.as_slice()), (VERIFIER, &[0x00][..])]);
     let mut evm = common::evm(db);
     let tx =
         payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]);
@@ -163,7 +158,7 @@ fn proof_data_is_hidden_even_for_zero_length_copy() {
 
 #[test]
 fn proof_contracts_bypass_the_configured_compiled_runner() {
-    let db = common::database_with_nonce_manager([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
+    let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
     let mut evm = common::evm(db);
     let calls = Arc::new(AtomicUsize::new(0));
     evm.set_interpreter_runner(common::CountingRunner(calls.clone()));
@@ -178,10 +173,7 @@ fn pure_staticcall_only_accepts_active_pure_precompiles() {
     for (target, valid) in [(2, true), (1, false), (0xc2, false)] {
         // STATICCALL(gas, target, 0, 0, 0, 0), discard success, STOP.
         let code = [0x5f, 0x5f, 0x5f, 0x5f, 0x60, target, 0x61, 0x03, 0xe8, 0xfa, 0x50, 0x00];
-        let db = common::database_with_nonce_manager([
-            (SENDER, APPROVE_BOTH),
-            (VERIFIER, code.as_slice()),
-        ]);
+        let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
         let tx = payload(vec![
             proof(VERIFIER, B256::ZERO, &[], 10000),
@@ -194,10 +186,7 @@ fn pure_staticcall_only_accepts_active_pure_precompiles() {
 #[test]
 fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
     for code in [vec![], [vec![0xef, 0x01, 0x00], vec![0; 20]].concat()] {
-        let db = common::database_with_nonce_manager([
-            (SENDER, APPROVE_BOTH),
-            (VERIFIER, code.as_slice()),
-        ]);
+        let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
         let tx = payload(vec![
             proof(VERIFIER, B256::ZERO, &[], 10000),
@@ -209,7 +198,7 @@ fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
         );
     }
     for target in [1, 2, 4] {
-        let db = common::database_with_nonce_manager([(SENDER, APPROVE_BOTH)]);
+        let db = common::database([(SENDER, APPROVE_BOTH)]);
         let mut evm = common::evm(db);
         let tx = payload(vec![
             proof(Address::with_last_byte(target), B256::ZERO, &[], 10000),
@@ -236,7 +225,7 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
         limits: FrameLimits { execution: 20000, state: 0 },
         ..Default::default()
     };
-    let db = common::database_with_nonce_manager([(SENDER, APPROVE_BOTH)]);
+    let db = common::database([(SENDER, APPROVE_BOTH)]);
     let mut evm = common::evm(db);
     let tx = recovered(payload(vec![claim, frame(FrameMode::Verify, SENDER)]));
     let prefix = evm.validate_frame_prefix(&tx, 2).unwrap();
@@ -276,18 +265,19 @@ fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
         ] {
             let balance = evm.state_mut().account(&SENDER).unwrap().balance();
             let target_balance = evm.state_mut().account(&target).unwrap().balance();
-            let mut message = Message::<evm2::BaseEvmTypes>::default();
-            message.kind = kind;
-            message.call_target = target;
-            message.destination =
-                if matches!(kind, MessageKind::CallCode | MessageKind::DelegateCall) {
+            let mut message = Message::<evm2::BaseEvmTypes> {
+                kind,
+                call_target: target,
+                destination: if matches!(kind, MessageKind::CallCode | MessageKind::DelegateCall) {
                     SENDER
                 } else {
                     target
-                };
-            message.caller = SENDER;
-            message.gas_limit = 10_000;
-            message.value = if kind == MessageKind::Call { U256::ONE } else { U256::ZERO };
+                },
+                caller: SENDER,
+                gas_limit: 10_000,
+                value: if kind == MessageKind::Call { U256::ONE } else { U256::ZERO },
+                ..Default::default()
+            };
             let result = evm.execute_message(&mut message).unwrap();
             assert_eq!(result.stop, InstrStop::PrecompileError);
             assert_eq!(result.gas.remaining(), 0);
@@ -323,9 +313,6 @@ fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
 fn bogota_rejects_removed_extensions() {
     let db = common::database([(SENDER, APPROVE_BOTH)]);
     let mut evm = common::evm(db);
-    for feature in [evm2::EvmFeatures::EIP8250, evm2::EvmFeatures::EIP4758] {
-        assert!(!evm.feature(feature));
-    }
     for (mut tx, error) in [
         (
             payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]),
@@ -347,9 +334,7 @@ fn bogota_rejects_removed_extensions() {
             HandlerError::InvalidFrameTransaction(error)
         );
     }
-    let mut version = *evm.version();
-    version.features.insert(evm2::EvmFeatures::EIP8250);
-    common::set_version(&mut evm, version);
+    let version = *evm.version();
     let canonical = payload(vec![frame(FrameMode::Verify, SENDER)]);
     let mut keyed = canonical.clone();
     keyed.nonce_keys = Some(vec![U256::ONE]);

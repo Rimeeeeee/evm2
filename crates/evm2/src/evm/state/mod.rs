@@ -778,17 +778,6 @@ impl<'a> State<'a> {
         Ok(StorageHandle::new(address, &mut account.storage, discards_storage, inner))
     }
 
-    /// Checks slot warmth without loading its account or recording a BAL access.
-    #[cfg(test)]
-    pub(crate) fn is_storage_warm(&self, address: &Address, key: &Word) -> bool {
-        self.inner.prewarm_set.is_storage_warm(address, key)
-            || self
-                .accounts
-                .get(address)
-                .and_then(|account| account.storage.slots.get(key))
-                .is_some_and(|slot| slot.is_warm)
-    }
-
     /// Loads a single persistent storage slot and returns a journaled mutation handle.
     ///
     /// Cold slots are always loaded. See [`StorageHandle::into_slot`] for loading semantics.

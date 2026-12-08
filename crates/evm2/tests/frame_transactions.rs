@@ -35,8 +35,7 @@ use std::sync::{
 const OTHER: Address = Address::with_last_byte(0xc0);
 
 fn evm(body: &[u8], other: &[u8]) -> Evm<'static, BaseEvmTypes> {
-    let db =
-        common::database_with_nonce_manager([(SENDER, APPROVE_BOTH), (BODY, body), (OTHER, other)]);
+    let db = common::database([(SENDER, APPROVE_BOTH), (BODY, body), (OTHER, other)]);
     common::evm(db)
 }
 
@@ -110,10 +109,7 @@ fn approval_executes_body_and_commits_explicit_sender_nonce(
 
 #[rstest::rstest]
 fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: bool) {
-    let mut db = common::database_with_nonce_manager([
-        (SENDER, APPROVE_BOTH),
-        (OTHER, &[0x60, 42, 0x5f, 0x55, 0x00]),
-    ]);
+    let mut db = common::database([(SENDER, APPROVE_BOTH), (OTHER, &[0x60, 42, 0x5f, 0x55, 0x00])]);
     db.insert_account_info(&BODY, AccountInfo::default().with_code(Bytecode::new_eip7702(OTHER)));
     let mut evm = common::evm(db);
     let mut version = *evm.version();

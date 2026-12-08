@@ -2526,7 +2526,6 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         skip_cold_load: bool,
     ) -> Result<SelfDestructResult, HostError> {
         let features = self.features;
-        let send_all = features.contains(EvmFeatures::EIP4758);
         let (is_cold, target_is_empty_for_new_account_gas) =
             match self.state.account_with_skip(target, skip_cold_load) {
                 Ok(mut account) => (account.warm(), account.is_empty_for_new_account_gas(features)),
@@ -2535,8 +2534,7 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
             };
         let (previously_destroyed, balance, should_destroy) = {
             let account = self.state.account(contract)?;
-            let should_destroy =
-                !send_all && (!features.contains(EvmFeatures::EIP6780) || account.is_created());
+            let should_destroy = !features.contains(EvmFeatures::EIP6780) || account.is_created();
             (account.is_destructed(), account.balance(), should_destroy)
         };
 
@@ -2715,10 +2713,7 @@ mod tests {
     use alloc::{borrow::Cow, string::ToString, sync::Arc, vec, vec::Vec};
     use alloy_consensus::{TxEip8141, TxLegacy, transaction::Recovered};
     use alloy_eip7928::{BlockAccessList, StorageChange};
-    use alloy_eips::{
-        eip8141::{Frame, FrameLimits, FrameMode},
-        eip8250::NONCE_MANAGER,
-    };
+    use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode};
     use alloy_primitives::{Address, Bytes, Log, LogData, TxKind, U256, keccak256};
     use core::{
         error::Error,
@@ -3135,7 +3130,7 @@ mod tests {
     }
 
     #[test]
-    fn sendall_preserves_created_adopter_and_self_balance() {
+    fn selfdestruct_deletes_created_adopter_and_preserves_self_balance() {
         let mut evm = code_adoption_evm();
         let destination = Address::repeat_byte(0x44);
         let beneficiary = Address::repeat_byte(0x55);
@@ -3151,15 +3146,21 @@ mod tests {
         let checkpoint = evm.state.checkpoint();
         evm.selfdestruct(&destination, &beneficiary, false).unwrap();
         assert_eq!(evm.state.account(&beneficiary).unwrap().balance(), Word::from(7));
-        assert!(!evm.state.account(&destination).unwrap().is_destructed());
+        assert!(evm.state.account(&destination).unwrap().is_destructed());
         evm.state.rollback(checkpoint, evm.features);
         assert_eq!(evm.state.account(&destination).unwrap().balance(), Word::from(7));
         evm.state.commit_pending_codes().unwrap();
         evm.state.finalize_transaction_(Version::base(SpecId::BOGOTA));
-        assert_eq!(
-            evm.state.account(&destination).unwrap().load_code().unwrap().original_byte_slice(),
-            [op::STOP]
+        assert!(
+            evm.state
+                .account(&destination)
+                .unwrap()
+                .load_code()
+                .unwrap()
+                .original_byte_slice()
+                .is_empty()
         );
+        assert_eq!(evm.state.account(&destination).unwrap().balance(), Word::from(7));
     }
 
     struct ExtensionTestTypes;
@@ -6063,10 +6064,6 @@ mod tests {
                                 .with_nonce(1)
                                 .with_balance(U256::from(1_000_000))
                                 .with_code(Bytecode::new_legacy(code.into())),
-                        );
-                        database.insert_account_info(
-                            &NONCE_MANAGER,
-                            AccountInfo::default().with_nonce(1),
                         );
                         let spec = if frame_tx { SpecId::BOGOTA } else { SpecId::AMSTERDAM };
                         let mut evm = Evm::<BaseEvmTypes>::new(

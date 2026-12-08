@@ -598,7 +598,7 @@ pub fn selfdestruct(cx: _, [target]: [Word]) -> Result {
     if should_charge_topup && cx.state.feature(EvmFeatures::EIP8037) {
         cx.gas.spend_state(cx.state.gas_params().new_account_state_gas())?;
     }
-    if !res.previously_destroyed && !cx.state.feature(EvmFeatures::EIP4758) {
+    if !res.previously_destroyed {
         cx.gas.record_refund(cx.state.gas_params().get(GasId::SelfdestructRefund) as i64);
     }
     cx.state.inspect_selfdestruct(destination, &target, &res.value);

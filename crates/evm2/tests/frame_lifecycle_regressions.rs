@@ -3,10 +3,7 @@
 mod common;
 
 use alloy_consensus::TxEip8141;
-use alloy_eips::{
-    eip8141::{Frame, FrameLimits, FrameMode, FrameStatus},
-    eip8250::{NONCE_MANAGER, nonce_slot},
-};
+use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode, FrameStatus};
 use alloy_primitives::{Address, B256, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, recovered, set_version, stored};
 use evm2::{
@@ -30,20 +27,12 @@ fn payload(frames: Vec<Frame>, keys: Vec<U256>) -> TxEip8141 {
 }
 
 fn evm(sender: &[u8], body: &[u8]) -> Evm<'static, BaseEvmTypes> {
-    let db = common::database_with_nonce_manager([
-        (SENDER, sender),
-        (BODY, body),
-        (FAILURE, &[0x5f, 0x5f, 0xfd]),
-    ]);
+    let db = common::database([(SENDER, sender), (BODY, body), (FAILURE, &[0x5f, 0x5f, 0xfd])]);
     common::evm(db)
 }
 
-fn nonce(evm: &mut Evm<'_, BaseEvmTypes>, key: U256) -> U256 {
-    if key.is_zero() {
-        U256::from(evm.state_mut().account(&SENDER).unwrap().nonce())
-    } else {
-        stored(evm, NONCE_MANAGER, nonce_slot(SENDER, key))
-    }
+fn nonce(evm: &mut Evm<'_, BaseEvmTypes>) -> U256 {
+    U256::from(evm.state_mut().account(&SENDER).unwrap().nonce())
 }
 
 fn set_placeholders(evm: &mut Evm<'_, BaseEvmTypes>, enabled: bool) {
@@ -69,7 +58,7 @@ fn committed_canonical_message_proofs_are_rejected_even_in_simulation() {
             evm.transact(&recovered(tx)).unwrap_err(),
             HandlerError::InvalidFrameTransaction(FrameTransactionError::ReservedFrameFlag)
         );
-        assert_eq!(nonce(&mut evm, U256::ZERO), U256::ZERO);
+        assert_eq!(nonce(&mut evm), U256::ZERO);
     }
 }
 
@@ -101,45 +90,32 @@ fn delegating_sender(parent_exit: &[u8]) -> Vec<u8> {
 
 #[test]
 fn nested_approval_commits_only_after_its_parent_succeeds() {
-    for keys in [vec![]] {
-        let mut evm = evm(&delegating_sender(&[0x00]), APPROVE_BOTH);
-        let mut delegated = frame(FrameMode::Default, SENDER, 3);
-        delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
-        let tx = recovered(payload(vec![delegated], keys.clone()));
-        let result = evm.transact(&tx).unwrap().commit();
-        assert!(result.status);
-        let outcome = result.frame.unwrap();
-        assert_eq!(outcome.payer, SENDER);
-        assert_eq!(outcome.receipts[0].status, FrameStatus::Success);
-        assert_eq!(nonce(&mut evm, U256::ZERO), U256::from(u8::from(keys.is_empty())));
-        for key in keys {
-            assert_eq!(nonce(&mut evm, key), U256::from(1));
-        }
-    }
+    let mut evm = evm(&delegating_sender(&[0x00]), APPROVE_BOTH);
+    let mut delegated = frame(FrameMode::Default, SENDER, 3);
+    delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
+    let tx = recovered(payload(vec![delegated], vec![]));
+    let result = evm.transact(&tx).unwrap().commit();
+    assert!(result.status);
+    let outcome = result.frame.unwrap();
+    assert_eq!(outcome.payer, SENDER);
+    assert_eq!(outcome.receipts[0].status, FrameStatus::Success);
+    assert_eq!(nonce(&mut evm), U256::ONE);
 }
 
 #[test]
 fn reverted_or_halted_parent_discards_nested_approval_and_nonce_debits() {
     for parent_exit in [&[0x5f, 0x5f, 0xfd][..], &[0xfe][..]] {
-        for keys in [vec![]] {
-            let mut evm = evm(&delegating_sender(parent_exit), APPROVE_BOTH);
-            let mut delegated = frame(FrameMode::Default, SENDER, 3);
-            delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
-            let tx = recovered(payload(
-                vec![delegated, frame(FrameMode::Verify, SENDER, 3)],
-                keys.clone(),
-            ));
-            let result = evm.transact(&tx).unwrap().commit();
-            assert!(result.status);
-            let outcome = result.frame.unwrap();
-            assert_eq!(outcome.receipts[0].status, FrameStatus::Failure);
-            assert_eq!(outcome.receipts[0].gas_used.state, 0);
-            assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
-            assert_eq!(nonce(&mut evm, U256::ZERO), U256::from(u8::from(keys.is_empty())));
-            for key in keys {
-                assert_eq!(nonce(&mut evm, key), U256::from(1));
-            }
-        }
+        let mut evm = evm(&delegating_sender(parent_exit), APPROVE_BOTH);
+        let mut delegated = frame(FrameMode::Default, SENDER, 3);
+        delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
+        let tx = recovered(payload(vec![delegated, frame(FrameMode::Verify, SENDER, 3)], vec![]));
+        let result = evm.transact(&tx).unwrap().commit();
+        assert!(result.status);
+        let outcome = result.frame.unwrap();
+        assert_eq!(outcome.receipts[0].status, FrameStatus::Failure);
+        assert_eq!(outcome.receipts[0].gas_used.state, 0);
+        assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
+        assert_eq!(nonce(&mut evm), U256::ONE);
     }
 }
 
@@ -197,18 +173,13 @@ fn a_nested_external_callee_cannot_approve_the_top_level_targets_scope() {
         0x5f, 0x52, // Return the child success flag as the direct approval's output.
         0x60, 3, 0x60, 32, 0x5f, 0xaa,
     ]);
-    for keys in [vec![]] {
-        let mut evm = evm(&sender, APPROVE_BOTH);
-        let tx = recovered(payload(vec![frame(FrameMode::Default, SENDER, 3)], keys.clone()));
-        let result = evm.transact(&tx).unwrap().commit();
-        let outcome = result.frame.unwrap();
-        assert_eq!(outcome.payer, SENDER);
-        assert_eq!(outcome.outputs[0].as_ref(), [0; 32]);
-        assert_eq!(nonce(&mut evm, U256::ZERO), U256::from(u8::from(keys.is_empty())));
-        for key in keys {
-            assert_eq!(nonce(&mut evm, key), U256::from(1));
-        }
-    }
+    let mut evm = evm(&sender, APPROVE_BOTH);
+    let tx = recovered(payload(vec![frame(FrameMode::Default, SENDER, 3)], vec![]));
+    let result = evm.transact(&tx).unwrap().commit();
+    let outcome = result.frame.unwrap();
+    assert_eq!(outcome.payer, SENDER);
+    assert_eq!(outcome.outputs[0].as_ref(), [0; 32]);
+    assert_eq!(nonce(&mut evm), U256::ONE);
 }
 
 mod memory {
@@ -438,10 +409,7 @@ mod async_validation {
     use super::*;
 
     use alloy_consensus::{TxEip8141, transaction::Recovered};
-    use alloy_eips::{
-        eip8141::{FrameMode, FrameReceipt, TransactionFees},
-        eip8250::{NONCE_MANAGER, nonce_slot},
-    };
+    use alloy_eips::eip8141::{FrameMode, FrameReceipt, TransactionFees};
     use alloy_primitives::{Address, B256, Bytes, U256};
     use common::{APPROVE_BOTH, CountingRunner, SENDER};
     use evm2::{
@@ -467,20 +435,20 @@ mod async_validation {
     const SUSPEND: Address = Address::with_last_byte(0xfe);
 
     fn database() -> InMemoryDB {
-        common::database_with_nonce_manager([(SENDER, APPROVE_BOTH)])
+        common::database([(SENDER, APPROVE_BOTH)])
     }
 
     fn evm() -> Evm<'static, BaseEvmTypes> {
         common::evm(database())
     }
 
-    fn transaction(keyed: bool) -> Recovered<TxEnvelope> {
+    fn transaction() -> Recovered<TxEnvelope> {
         common::recovered(TxEip8141 {
             fees: TransactionFees {
                 max_fee: U256::from(1_000_000),
                 max_priority_fee_per_gas: U256::ONE,
             },
-            nonce_keys: Some(if keyed { vec![U256::from(1)] } else { vec![] }),
+            nonce_keys: Some(vec![]),
             ..common::payload(vec![common::frame(FrameMode::Verify, SENDER)])
         })
     }
@@ -498,28 +466,22 @@ mod async_validation {
 
     #[test]
     fn async_prefix_returns_payment_facts_and_discards_nonce_consumption() {
-        for keyed in [false] {
-            let mut evm = evm();
-            let transaction = transaction(keyed);
-            let expected = evm.validate_frame_prefix(&transaction, 1).unwrap();
-            let actual = ready(evm.validate_frame_prefix_async(&transaction, 1)).unwrap();
-            assert_eq!(actual, expected);
-            assert_eq!(actual.payer, SENDER);
-            assert!(actual.sender_approved);
-            assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
-            assert_eq!(
-                common::stored(&mut evm, NONCE_MANAGER, nonce_slot(SENDER, U256::from(1))),
-                U256::ZERO,
-            );
-            assert!(evm.transact(&transaction).unwrap().discard().status);
-        }
+        let mut evm = evm();
+        let transaction = transaction();
+        let expected = evm.validate_frame_prefix(&transaction, 1).unwrap();
+        let actual = ready(evm.validate_frame_prefix_async(&transaction, 1)).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.payer, SENDER);
+        assert!(actual.sender_approved);
+        assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
+        assert!(evm.transact(&transaction).unwrap().discard().status);
     }
 
     #[test]
     fn send_prefix_future_requires_and_preserves_verified_host_fields() {
         let mut evm = evm();
         evm.evm_is_send::<InMemoryDB, Precompiles<BaseEvmTypes>>();
-        let transaction = transaction(true);
+        let transaction = transaction();
         let validation =
             ready(assert_send(evm.validate_frame_prefix_async_send(&transaction, 1))).unwrap();
         assert_eq!(validation.payer, SENDER);
@@ -573,37 +535,30 @@ mod async_validation {
 
     #[test]
     fn cancelling_suspended_prefix_restores_runner_nonce_state_and_execution_guard() {
-        for keyed in [false] {
-            let mut evm = evm();
-            evm.set_database(AsyncDb::new(SuspendingDatabase(database())));
-            let calls = Arc::new(AtomicUsize::new(0));
-            let suspensions = Arc::new(AtomicUsize::new(0));
-            evm.set_interpreter_runner(CountingRunner(calls.clone()));
-            evm.set_inspector(SuspendAfterApproval(suspensions.clone()));
-            let transaction = transaction(keyed);
-            {
-                let mut validation = pin!(evm.validate_frame_prefix_async(&transaction, 1));
-                assert!(
-                    validation.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending()
-                );
-                assert_eq!(suspensions.load(Ordering::Relaxed), 1);
-                assert_eq!(calls.load(Ordering::Relaxed), 0);
-            }
-            evm.clear_inspector();
-            assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
-            assert_eq!(
-                evm.state_mut().account(&SENDER).unwrap().balance(),
-                U256::from(1_000_000_000)
-            );
-            assert!(ready(evm.transact_async(&transaction)).unwrap().discard().status);
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let mut evm = evm();
+        evm.set_database(AsyncDb::new(SuspendingDatabase(database())));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let suspensions = Arc::new(AtomicUsize::new(0));
+        evm.set_interpreter_runner(CountingRunner(calls.clone()));
+        evm.set_inspector(SuspendAfterApproval(suspensions.clone()));
+        let transaction = transaction();
+        {
+            let mut validation = pin!(evm.validate_frame_prefix_async(&transaction, 1));
+            assert!(validation.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(suspensions.load(Ordering::Relaxed), 1);
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
         }
+        evm.clear_inspector();
+        assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
+        assert_eq!(evm.state_mut().account(&SENDER).unwrap().balance(), U256::from(1_000_000_000));
+        assert!(ready(evm.transact_async(&transaction)).unwrap().discard().status);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn async_prefix_error_does_not_poison_following_full_execution() {
         let mut evm = evm();
-        let transaction = transaction(false);
+        let transaction = transaction();
         assert!(ready(evm.validate_frame_prefix_async(&transaction, 0)).is_err());
         assert!(evm.transact(&transaction).unwrap().discard().status);
     }

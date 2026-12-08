@@ -257,20 +257,12 @@ evm_features! {
     ///
     /// Default: on since Bogota
     EIP8141,
-    /// Keyed transaction nonces.
-    ///
-    /// Reserved legacy marker. Native v3 frame transactions do not support keyed nonces.
-    EIP8250,
     /// Simulation-only allowance for omitted proofs targeting the three protocol verifiers.
     ///
     /// Default: off
     FRAME_PROOF_PLACEHOLDERS,
     /// Applies [EIP-8298](https://eips.ethereum.org/EIPS/eip-8298) code adoption.
     EIP8298,
-    /// Applies [EIP-4758](https://eips.ethereum.org/EIPS/eip-4758) SENDALL semantics.
-    ///
-    /// Default: off; available only to custom EVM configurations.
-    EIP4758,
     /// Applies [EIP-8151](https://eips.ethereum.org/EIPS/eip-8151) recovery restrictions.
     EIP8151,
 }

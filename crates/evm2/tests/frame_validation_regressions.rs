@@ -73,7 +73,7 @@ fn assert_static_error_with_env(
         if entry == "prefix" && tx.frames.is_empty() {
             continue;
         }
-        let (mut evm, reads) = evm(version, block.clone());
+        let (mut evm, reads) = evm(version, block);
         let tx = recovered(tx.clone());
         let error = match entry {
             "validate" => evm.validate_tx(&tx).unwrap_err(),
@@ -639,46 +639,41 @@ fn frame_environment_errors_follow_validation_order() {
 #[test]
 fn frame_fee_boundary_includes_blob_reservations() {
     let version = Version::new(SpecId::BOGOTA);
-    for keyed in [false] {
-        for blobs in [false, true] {
-            let mut tx = payload();
-            if keyed {
-                tx.nonce_keys = Some(vec![U256::from(1)]);
-            }
-            if blobs {
-                tx.blob_versioned_hashes.push(blob_hash());
-            }
-            let gas = FrameGas::calculate(&tx, &version).unwrap();
-            let required =
-                U256::from(gas.maximum) + U256::from(tx.blob_versioned_hashes.len() * 131_072 * 2);
-            let block = BlockEnvExt {
-                basefee: U256::from(1),
-                blob_basefee: U256::from(2),
-                ..Default::default()
+    for blobs in [false, true] {
+        let mut tx = payload();
+        if blobs {
+            tx.blob_versioned_hashes.push(blob_hash());
+        }
+        let gas = FrameGas::calculate(&tx, &version).unwrap();
+        let required =
+            U256::from(gas.maximum) + U256::from(tx.blob_versioned_hashes.len() * 131_072 * 2);
+        let block = BlockEnvExt {
+            basefee: U256::from(1),
+            blob_basefee: U256::from(2),
+            ..Default::default()
+        };
+        tx.fees.max_fee = required - U256::from(1);
+        assert_static_error_with_env(
+            "one wei short",
+            tx.clone(),
+            version,
+            block,
+            HandlerError::FrameFeeBudgetTooLow { required, got: tx.fees.max_fee },
+        );
+        tx.fees.max_fee = required;
+        for entry in ["validate", "execute", "prefix"] {
+            let (mut evm, reads) = evm(version, block);
+            let tx = recovered(tx.clone());
+            let error = match entry {
+                "validate" => evm.validate_tx(&tx).unwrap_err(),
+                "execute" => evm.transact(&tx).unwrap_err(),
+                _ => evm.validate_frame_prefix(&tx, 1).unwrap_err(),
             };
-            tx.fees.max_fee = required - U256::from(1);
-            assert_static_error_with_env(
-                "one wei short",
-                tx.clone(),
-                version,
-                block.clone(),
-                HandlerError::FrameFeeBudgetTooLow { required, got: tx.fees.max_fee },
+            assert!(
+                matches!(error, HandlerError::Database(_)),
+                "blobs={blobs}, entry={entry}: {error}"
             );
-            tx.fees.max_fee = required;
-            for entry in ["validate", "execute", "prefix"] {
-                let (mut evm, reads) = evm(version, block.clone());
-                let tx = recovered(tx.clone());
-                let error = match entry {
-                    "validate" => evm.validate_tx(&tx).unwrap_err(),
-                    "execute" => evm.transact(&tx).unwrap_err(),
-                    _ => evm.validate_frame_prefix(&tx, 1).unwrap_err(),
-                };
-                assert!(
-                    matches!(error, HandlerError::Database(_)),
-                    "keyed={keyed}, blobs={blobs}, entry={entry}: {error}"
-                );
-                assert_eq!(reads.load(Ordering::Relaxed), 1);
-            }
+            assert_eq!(reads.load(Ordering::Relaxed), 1);
         }
     }
 }
