@@ -89,7 +89,7 @@ pub fn run<T: EvmTypesHost>(
 }
 
 /// Returns the EIP-8151 raw-code class, independently of transient signature vouches.
-pub fn is_ecrecover_code_permitted(raw: &[u8]) -> bool {
+fn is_ecrecover_code_permitted(raw: &[u8]) -> bool {
     raw.is_empty()
         || (raw.len() == EIP7702_BYTECODE_LEN
             && raw.starts_with(EIP7702_MAGIC_BYTES)
