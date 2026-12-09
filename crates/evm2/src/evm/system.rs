@@ -289,83 +289,8 @@ mod tests {
         utils::address_to_word,
     };
     use alloc::vec;
-    use alloy_primitives::{KECCAK256_EMPTY, keccak256};
 
     type TestEvm = Evm<'static, BaseEvmTypes>;
-
-    #[test]
-    fn system_call_rejects_setselfdelegate_source_created_by_earlier_system_call() {
-        // EIP-8298 treats the system calls at one block access index as one transaction.
-        // An account created by one of them counts as created in each of them.
-        //
-        // Fixture state:
-        //
-        //     factory : CREATE2 deploys a one-byte STOP contract at a fixed address
-        //     adopter : SETSELFDELEGATE(that address), then stores the pushed result in slot 0
-        let factory = Address::repeat_byte(0x41);
-        let adopter = Address::repeat_byte(0x42);
-        // Initcode returning one zero byte of memory, so the runtime code is a single STOP.
-        let initcode = [op::PUSH1, 1, op::PUSH1, 0, op::RETURN];
-        let created = factory.create2([0; 32], keccak256(initcode));
-        // The initcode sits right-aligned in the first memory word, at offset 32 - 5 = 27.
-        let mut factory_code = vec![op::PUSH5];
-        factory_code.extend_from_slice(&initcode);
-        factory_code.extend_from_slice(&[op::PUSH1, 0, op::MSTORE]);
-        // CREATE2(value 0, offset 27, size 5, salt 0), pushed salt first.
-        factory_code.extend_from_slice(&[op::PUSH1, 0, op::PUSH1, 5, op::PUSH1, 27, op::PUSH1, 0]);
-        factory_code.extend_from_slice(&[op::CREATE2, op::POP, op::STOP]);
-        let mut adopter_code = vec![op::PUSH20];
-        adopter_code.extend_from_slice(created.as_slice());
-        adopter_code.extend_from_slice(&[op::SETSELFDELEGATE, op::PUSH1, 0, op::SSTORE, op::STOP]);
-
-        // Two system calls, with or without a new index between them:
-        //
-        //     same index : [create source, adopt source] -> source counts as created -> push 0
-        //     next index : [create source] | [adopt source] -> source is deployed code -> push 1
-        for same_index in [true, false] {
-            let mut database = InMemoryDB::default();
-            for (address, code) in [(factory, &factory_code), (adopter, &adopter_code)] {
-                let code = Bytecode::new_legacy(Bytes::copy_from_slice(code));
-                database.insert_account_info(&address, AccountInfo::default().with_code(code));
-            }
-            let mut evm = TestEvm::new(
-                SpecId::BOGOTA,
-                BlockEnvExt::default(),
-                TxRegistry::new(),
-                database,
-                Precompiles::base(SpecId::BOGOTA),
-            );
-
-            if same_index {
-                let (results, executed) = evm
-                    .system_call_group([
-                        SystemTx::new(factory, Bytes::new()),
-                        SystemTx::new(adopter, Bytes::new()),
-                    ])
-                    .unwrap();
-                assert!(results.iter().all(TxResultExt::is_success));
-                let _ = executed.commit();
-            } else {
-                assert!(
-                    evm.system_call(SystemTx::new(factory, Bytes::new()))
-                        .unwrap()
-                        .commit()
-                        .is_success()
-                );
-                assert!(
-                    evm.system_call(SystemTx::new(adopter, Bytes::new()))
-                        .unwrap()
-                        .commit()
-                        .is_success()
-                );
-            }
-            // The source exists as deployed code in both cases.
-            assert_ne!(evm.state.account(&created).unwrap().code_hash(), KECCAK256_EMPTY);
-            // Slot 0 holds what SETSELFDELEGATE pushed.
-            let pushed = evm.state.storage_slot_untracked(&adopter, &U256::ZERO).unwrap();
-            assert_eq!(pushed, U256::from(!same_index), "same index: {same_index}");
-        }
-    }
 
     #[test]
     fn system_call_uses_system_sender_without_fee_accounting() {

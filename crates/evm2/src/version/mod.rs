@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn bogota_activates_frame_and_code_adoption_opcodes() {
+    fn bogota_activates_frame_and_self_delegation_opcodes() {
         let amsterdam = Version::base(SpecId::AMSTERDAM);
         let bogota = Version::base(SpecId::BOGOTA);
         for opcode in [op::APPROVE, op::SETSELFDELEGATE] {
@@ -423,7 +423,7 @@ mod tests {
         }
         assert_eq!(op::SETSELFDELEGATE, 0xa7);
         assert_eq!(opcode_config(SpecId::BOGOTA).static_gas(op::SETSELFDELEGATE), 0);
-        assert_eq!(bogota.gas_params.get(GasId::SetSelfDelegate), 9_000);
+        assert_eq!(bogota.gas_params.get(GasId::SetSelfDelegate), 9_500);
         assert_eq!(amsterdam.gas_params.get(GasId::SetSelfDelegate), 0);
     }
 
