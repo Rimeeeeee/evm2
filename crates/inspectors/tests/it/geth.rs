@@ -1054,7 +1054,7 @@ fn test_geth_eip8037_fields_follow_fork() {
         }
 
         let value = serde_json::to_value(&frame).unwrap();
-        assert_eq!(value.get("executionGasUsed").is_some(), enabled);
+        assert_eq!(value.get("regularGasUsed").is_some(), enabled);
         assert_eq!(value.get("stateGasUsed").is_some(), enabled);
         assert_eq!(value.get("gasRefund").is_some(), enabled);
         if enabled {
