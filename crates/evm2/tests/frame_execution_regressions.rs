@@ -8,8 +8,10 @@ use alloy_primitives::{Address, B256, Bytes, Log, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, Version,
+    bytecode::Bytecode,
     env::BlockEnvExt,
     ethereum::{eip8141::FrameGas, ethereum_tx_registry},
+    evm::AccountInfo,
     version::GasId,
 };
 use std::collections::BTreeMap;
@@ -1173,7 +1175,7 @@ mod extensions {
     }
 
     #[test]
-    fn setselfdelegate_recent_root_address_is_an_ordinary_contract() {
+    fn setselfdelegate_halts_at_the_former_recent_root_contract() {
         let recent_root = alloy_eips::eip8272::RECENT_ROOT_ADDRESS;
         let mut code = vec![0x73];
         code.extend_from_slice(BODY.as_slice());
@@ -1190,19 +1192,20 @@ mod extensions {
         ]));
         let result = evm.call_tx(&tx).unwrap();
         let frame = result.frame.unwrap();
-        assert_eq!(frame.stops[1], InstrStop::Return);
-        assert_eq!(frame.receipts[1].status, FrameStatus::Success);
-        assert_eq!(U256::from_be_slice(&frame.outputs[1]), U256::ONE);
+        assert_eq!(frame.stops[1], InstrStop::SelfDelegateWithoutDelegation);
+        assert_eq!(frame.receipts[1].status, FrameStatus::Failure);
+        assert!(frame.outputs[1].is_empty());
     }
 }
 
 #[test]
 fn setselfdelegate_frame_writeback_is_visible_and_atomic_rollback_restores_it() {
-    let mut adopter = vec![0x73];
-    adopter.extend_from_slice(OTHER.as_slice());
-    adopter.extend_from_slice(&[0xa7, 0x50, 0x00]);
+    let wallet = Address::with_last_byte(0xd0);
+    let mut rotate = vec![0x73];
+    rotate.extend_from_slice(OTHER.as_slice());
+    rotate.extend_from_slice(&[0xa7, 0x50, 0x00]);
     // Empty calldata returns 42; nonempty calldata reverts.
-    let adopted =
+    let replacement =
         [0x36, 0x60, 12, 0x57, 0x60, 42, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3, 0x5b, 0x5f, 0x5f, 0xfd];
     for atomic in [false, true] {
         let mut first = frame(FrameMode::Sender, BODY);
@@ -1213,16 +1216,31 @@ fn setselfdelegate_frame_writeback_is_visible_and_atomic_rollback_restores_it() 
         if atomic {
             second.data = Bytes::from_static(&[1]);
         }
-        let case = base_case("deferred adoption", &adopter, &adopted, vec![first, second]);
-        let outcome = native(&case).unwrap();
+        let mut db = common::database([
+            (SENDER, APPROVE_BOTH),
+            (wallet, rotate.as_slice()),
+            (OTHER, replacement.as_slice()),
+        ]);
+        let original = Bytecode::new_eip7702(wallet);
+        db.insert_account_info(&BODY, AccountInfo::default().with_code(original.clone()));
+        let mut evm = common::evm(db);
+        let tx = common::recovered(common::payload(vec![
+            frame(FrameMode::Verify, SENDER),
+            first,
+            second,
+        ]));
+        let outcome = evm.transact(&tx).unwrap().commit().frame.unwrap();
         assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
+        let mut account = evm.state_mut().account(&BODY).unwrap();
+        assert_eq!(account.nonce(), 0);
+        let code = account.load_code().unwrap();
         if atomic {
             assert_eq!(outcome.receipts[2].status, FrameStatus::Failure);
-            assert_eq!(outcome.accounts[&BODY].code_hash, alloy_primitives::keccak256(&adopter));
+            assert_eq!(code, original);
         } else {
             assert_eq!(outcome.receipts[2].status, FrameStatus::Success);
             assert_eq!(outcome.outputs[2].as_ref(), U256::from(42).to_be_bytes::<32>());
-            assert_eq!(outcome.accounts[&BODY].code_hash, alloy_primitives::keccak256(adopted));
+            assert_eq!(code, Bytecode::new_eip7851(OTHER));
         }
     }
 }

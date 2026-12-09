@@ -252,7 +252,7 @@ mod eip8151_tests {
         bytecode::Bytecode,
         env::BlockEnvExt,
         evm::{AccountInfo, InMemoryDB},
-        interpreter::{Gas, Host},
+        interpreter::Host,
         precompiles::SECP256K1_ECRECOVER,
         registry::TxRegistry,
     };

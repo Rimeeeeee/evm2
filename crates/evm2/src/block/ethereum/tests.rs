@@ -573,7 +573,7 @@ fn pq_registration_system_call_context() {
 #[test]
 fn pq_registration_clears_transient_storage_between_calls() {
     let mut database = database();
-    // Transient storage is fresh for each system call, including calls in the EIP-8298 group.
+    // Transient storage is fresh for each system call, including the PQ registration calls.
     let validator = Bytecode::new_legacy(Bytes::from(vec![
         op::CALLDATASIZE,
         op::PUSH1,

@@ -14,10 +14,7 @@ use alloy_eip7928::{
     AccountChanges as AlloyAccountChanges, BlockAccessList as AlloyBal,
     CodeChange as AlloyCodeChange, SlotChanges as AlloySlotChanges,
 };
-use alloy_primitives::{
-    Address,
-    map::{AddressMap, B256Map},
-};
+use alloy_primitives::{Address, map::AddressMap};
 use core::convert::Infallible;
 
 /// BAL structure.
@@ -69,7 +66,10 @@ impl Bal {
                     .changes
                     .iter()
                     .map(|change| {
-                        AlloyCodeChange::new(change.block_access_index, change.code.1.original_bytes())
+                        AlloyCodeChange::new(
+                            change.block_access_index,
+                            change.code.1.original_bytes(),
+                        )
                     })
                     .collect(),
             };
@@ -635,5 +635,4 @@ mod tests {
 
         assert!(Bal::try_from(alloy_bal.as_slice()).is_err());
     }
-
 }

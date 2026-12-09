@@ -288,7 +288,6 @@ mod tests {
         registry::{HandlerError, TxRegistry},
         utils::address_to_word,
     };
-    use alloc::vec;
 
     type TestEvm = Evm<'static, BaseEvmTypes>;
 
@@ -490,8 +489,6 @@ mod tests {
         let error = result.map(ExecutedTx::discard).unwrap_err();
         let HandlerError::Fatal(error) = error else { panic!("expected fatal precompile error") };
         assert!(error.downcast_ref::<TestPrecompileError>().is_some());
-
-
     }
 
     #[rstest::rstest]

@@ -1,4 +1,4 @@
-use super::{Gas, GasTracker, InstrStop, Message, Result, Word};
+use super::{GasTracker, InstrStop, Message, Result, Word};
 use crate::{
     BaseEvmTypes, DatabaseError, EvmTypesHost, ExecutionConfig, ExecutionError, HostError, SpecId,
     env::{BlockEnv, TxEnv},

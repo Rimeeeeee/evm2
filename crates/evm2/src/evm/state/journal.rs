@@ -67,11 +67,11 @@ pub enum JournalEntry {
         /// Previous transient storage value.
         previous: Option<Word>,
     },
-    /// Pending adoption changed, including a deferred write at a frame boundary.
+    /// Pending delegation changed, including a deferred write at a frame boundary.
     PendingCode {
-        /// Account adopting code.
+        /// Account updating its delegation.
         address: Address,
-        /// Adoption before this change.
+        /// Pending delegation before this change.
         previous: Option<PendingCode>,
     },
     /// Storage slot was warmed by EIP-2929 access tracking.
@@ -83,12 +83,12 @@ pub enum JournalEntry {
     },
 }
 
-/// Existing bytecode retained until a deferred adoption is written.
+/// Delegation designator retained until its deferred write.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingCode {
     /// Hash of the pending delegation designator.
     pub hash: B256,
-    /// Bytecode for that hash, retained independently of subsequent source changes.
+    /// Bytecode of the pending delegation designator.
     pub code: Bytecode,
 }
 

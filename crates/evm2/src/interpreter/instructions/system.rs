@@ -97,7 +97,7 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
     let mut code = account.code;
     let mut code_address = to;
     if features.contains(EvmFeatures::EIP7702)
-        && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
+        && (!code.is_ecdsa_disabled() || features.contains(EvmFeatures::EIP7851))
         && let Some(delegated_address) = code.eip7702_address()
     {
         cost += gas_params.get(GasId::WarmStorageReadCost);

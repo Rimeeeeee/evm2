@@ -521,17 +521,24 @@ mod tests {
 
         let mut raw = [0u8; EIP7702_BYTECODE_LEN];
         raw[..2].copy_from_slice(EIP7702_MAGIC_BYTES);
-        raw[2] = 1;
+        raw[2] = 2;
         assert_eq!(
             Bytecode::new_eip7702_raw(Bytes::from(raw)),
             Err(Eip7702DecodeError::UnsupportedVersion)
         );
+
+        raw[2] = 1;
+        let retired = Bytecode::new_eip7702_raw(Bytes::from(raw)).unwrap();
+        assert!(retired.is_eip7702());
+        assert!(retired.is_ecdsa_disabled());
+        assert_eq!(retired.eip7702_address(), Some(Address::ZERO));
 
         raw[2] = EIP7702_VERSION;
         raw[3..7].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
         let raw = Bytes::from(raw);
         let bytecode = Bytecode::new_eip7702_raw(raw.clone()).unwrap();
         assert!(bytecode.is_eip7702());
+        assert!(!bytecode.is_ecdsa_disabled());
         assert_eq!(bytecode.eip7702_address(), Some(Address::from_slice(&raw[3..])));
         assert_eq!(bytecode.original_bytes(), raw);
     }

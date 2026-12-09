@@ -58,7 +58,7 @@ pub struct State<'a> {
     storage_pool: storage_pool::StoragePool,
     /// Transaction-scoped EIP-1153 transient storage keyed by account address and slot.
     transient_storage: StorageKeyMap<Word>,
-    /// Code adoptions invisible until their successful outermost frame completes.
+    /// Pending delegations invisible until their successful outermost frame completes.
     pending_code: AddressMap<PendingCode>,
     /// Inner state.
     inner: StateInner<'a>,
@@ -603,13 +603,13 @@ impl<'a> State<'a> {
         self.transient_storage.clear();
     }
 
-    /// Replaces an account's pending adoption with normal call-frame rollback semantics.
+    /// Replaces an account's pending delegation with normal call-frame rollback semantics.
     pub(crate) fn record_pending_code(&mut self, address: Address, code: PendingCode) {
         let previous = self.pending_code.insert(address, code);
         self.inner.push_journal(|| JournalEntry::PendingCode { address, previous });
     }
 
-    /// Writes one pending adoption at creation completion, preserving outer rollback.
+    /// Writes one pending delegation, preserving outer rollback.
     pub(crate) fn commit_pending_code(&mut self, address: &Address) -> DbResult<()> {
         if let Some(code) = self.pending_code.remove(address) {
             self.inner.push_journal(|| JournalEntry::PendingCode {
@@ -624,7 +624,7 @@ impl<'a> State<'a> {
         Ok(())
     }
 
-    /// Writes adoptions after a successful outermost frame, before transaction finalization.
+    /// Writes pending delegations after a successful outermost frame.
     pub(crate) fn commit_pending_codes(&mut self) -> DbResult<()> {
         let addresses: Vec<_> = self.pending_code.keys().copied().collect();
         for address in addresses {

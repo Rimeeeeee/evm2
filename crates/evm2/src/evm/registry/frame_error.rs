@@ -20,30 +20,18 @@ pub enum FrameTransactionError {
     /// The execution or blob base-fee reservation overflowed.
     #[error("gas price is less than basefee")]
     BaseFeeOverflow,
-    /// Frame nonce payload does not match EIP-8250 activation.
-    #[error("frame nonce payload does not match EIP-8250 activation")]
+    /// The reserved frame nonce-key list must be empty.
+    #[error("frame nonce keys must be empty")]
     NoncePayloadMismatch,
     /// EIP-8141 frame count must be in 1..=64.
     #[error("EIP-8141 frame count must be in 1..=64")]
     InvalidFrameCount,
-    /// EIP-8250 nonce sequence mismatch.
-    #[error("EIP-8250 nonce sequence mismatch")]
-    NonceSequenceMismatch,
     /// EIP-8141 validation prefix is outside frame bounds.
     #[error("EIP-8141 validation prefix is outside frame bounds")]
     PrefixOutOfBounds,
     /// EIP-8141 validation prefix boundary mismatch.
     #[error("EIP-8141 validation prefix boundary mismatch")]
     PrefixBoundaryMismatch,
-    /// EIP-8141 explicit signature message must be a non-zero 32-byte digest.
-    #[error("EIP-8141 explicit signature message must be a non-zero 32-byte digest")]
-    InvalidSignatureMessage,
-    /// EIP-8141 signature signer does not match.
-    #[error("EIP-8141 signature signer does not match")]
-    SignatureSignerMismatch,
-    /// EIP-8141 signature validation failed.
-    #[error("EIP-8141 signature validation failed")]
-    SignatureValidationFailed,
     /// EIP-8141 reserved frame flag is set.
     #[error("EIP-8141 reserved frame flag is set")]
     ReservedFrameFlag,
@@ -68,9 +56,6 @@ pub enum FrameTransactionError {
     /// Multiple EIP-8141 expiry verifier frames.
     #[error("multiple EIP-8141 expiry verifier frames")]
     MultipleExpiryVerifiers,
-    /// EIP-8141 arbitrary signature signer must be empty.
-    #[error("EIP-8141 arbitrary signature signer must be empty")]
-    UnexpectedSignatureSigner,
     /// EIP-8141 SENDER frame executed before execution approval.
     #[error("EIP-8141 SENDER frame executed before execution approval")]
     SenderNotApproved,
@@ -86,10 +71,4 @@ pub enum FrameTransactionError {
     /// Validation prefix requires an EIP-8141 transaction.
     #[error("validation prefix requires an EIP-8141 transaction")]
     PrefixRequiresFrameTransaction,
-    /// EIP-8250 requires at most 16 nonce keys.
-    #[error("EIP-8250 requires at most 16 nonce keys")]
-    TooManyNonceKeys,
-    /// EIP-8250 nonce keys must be strictly increasing.
-    #[error("EIP-8250 nonce keys must be strictly increasing")]
-    NonceKeysNotIncreasing,
 }
