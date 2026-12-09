@@ -530,7 +530,7 @@ impl<'a> GethTraceBuilder<'a> {
         db: &mut dyn DynDatabase,
         code_enabled: bool,
         storage_enabled: bool,
-        eip8298: bool,
+        eip7851: bool,
     ) -> DbResult<PreStateFrame> {
         let mut prestate = PreStateMode::default();
 
@@ -546,7 +546,7 @@ impl<'a> GethTraceBuilder<'a> {
             let code = if code_enabled { load_account_code(db, &db_acc)? } else { None };
             let mut acc_state = account_state(&db_acc, code);
 
-            if eip8298 {
+            if eip7851 {
                 acc_state.code_hash = (!db_acc.is_empty_code_hash()).then_some(db_acc.code_hash);
             }
 
@@ -568,7 +568,7 @@ impl<'a> GethTraceBuilder<'a> {
         db: &mut dyn DynDatabase,
         code_enabled: bool,
         storage_enabled: bool,
-        eip8298: bool,
+        eip7851: bool,
     ) -> DbResult<PreStateFrame> {
         let mut state_diff = DiffMode::default();
         let mut empty_before = AddressSet::default();
@@ -597,7 +597,7 @@ impl<'a> GethTraceBuilder<'a> {
 
             let mut pre_state = account_state(&db_acc, pre_code);
 
-            if eip8298 {
+            if eip7851 {
                 pre_state.code_hash = (!db_acc.is_empty_code_hash()).then_some(db_acc.code_hash);
                 // Empty hashes are omitted in prestate, but signal code removal in poststate.
                 post_state.code_hash =
