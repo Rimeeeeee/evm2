@@ -109,6 +109,9 @@ impl Default for InspectorConfig {
 }
 
 /// EVM execution inspector.
+///
+/// Messages that a hook sends through its host run uninspected: the hook holds the inspector, so
+/// their hooks cannot run on it.
 #[auto_impl(&mut, Box)]
 pub trait Inspector<T: EvmTypesHost>: NonStaticAny {
     /// Called after a frame interpreter has been initialized.
@@ -147,6 +150,14 @@ pub trait Inspector<T: EvmTypesHost>: NonStaticAny {
     fn log(&mut self, log: &Log, host: &mut T::Host<'_>) {
         let _ = log;
         let _ = host;
+    }
+
+    /// Called after a transaction handler returns successfully, including a transaction whose
+    /// execution reverted. `count` is the surviving transaction log count after handler-level
+    /// rollbacks, even when receipt log collection is disabled.
+    #[inline]
+    fn logs_end(&mut self, count: usize) {
+        let _ = count;
     }
 
     /// Called before a call message executes.
@@ -329,6 +340,12 @@ impl<T: EvmTypesHost, L: Inspector<T>, R: Inspector<T>> Inspector<T> for (L, R) 
     }
 
     #[inline]
+    fn logs_end(&mut self, count: usize) {
+        self.0.logs_end(count);
+        self.1.logs_end(count);
+    }
+
+    #[inline]
     fn call(
         &mut self,
         interp: &mut Interpreter<'_, '_, T>,
@@ -459,6 +476,13 @@ impl<T: EvmTypesHost, I: Inspector<T>> Inspector<T> for Option<I> {
     fn log(&mut self, log: &Log, host: &mut T::Host<'_>) {
         if let Some(inspector) = self {
             inspector.log(log, host);
+        }
+    }
+
+    #[inline]
+    fn logs_end(&mut self, count: usize) {
+        if let Some(inspector) = self {
+            inspector.logs_end(count);
         }
     }
 
@@ -2036,6 +2060,38 @@ mod tests {
             ])),
         );
         db
+    }
+
+    #[test]
+    fn step_hook_clearing_memory_zeroes_paid_memory_on_the_next_access() {
+        struct ClearMemory;
+
+        impl Inspector<BaseEvmTypes> for ClearMemory {
+            fn step(&mut self, interp: &mut Interpreter<'_, '_, BaseEvmTypes>) {
+                if interp.opcode() == op::MLOAD {
+                    interp.memory_mut().clear();
+                }
+            }
+        }
+
+        let code = vec![
+            op::PUSH1,
+            0xaa,
+            op::PUSH0,
+            op::MSTORE,
+            op::PUSH0,
+            op::MLOAD,
+            op::PUSH0,
+            op::MSTORE,
+            op::MSIZE,
+            op::PUSH0,
+            op::RETURN,
+        ];
+        let (result, _, _) =
+            run_evm_with_inspector(code, &MessageExt::default(), 100_000, ClearMemory);
+
+        assert_eq!(result.stop, InstrStop::Return);
+        assert_eq!(result.output[..], [0; 32]);
     }
 
     #[test]
