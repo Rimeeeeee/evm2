@@ -1226,9 +1226,9 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
                 goto_return!(no_branch);
             }
             op::INVALID => goto_return!(fail InstrStop::InvalidFEOpcode),
-            op::SETCODEFROM => {
+            op::SETSELFDELEGATE => {
                 let sp = self.sp_after_inputs();
-                self.call_fallible_builtin(Builtin::SetCodeFrom, &[self.ecx, sp]);
+                self.call_fallible_builtin(Builtin::SetSelfDelegate, &[self.ecx, sp]);
             }
             op::SELFDESTRUCT => {
                 let sp = self.sp_after_inputs();

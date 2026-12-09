@@ -414,17 +414,17 @@ mod tests {
     fn bogota_activates_frame_and_code_adoption_opcodes() {
         let amsterdam = Version::base(SpecId::AMSTERDAM);
         let bogota = Version::base(SpecId::BOGOTA);
-        for opcode in [op::APPROVE, op::SETCODEFROM] {
+        for opcode in [op::APPROVE, op::SETSELFDELEGATE] {
             assert!(opcode_config(SpecId::AMSTERDAM).is_unknown_opcode(opcode));
             assert!(!opcode_config(SpecId::BOGOTA).is_unknown_opcode(opcode));
         }
         for opcode in [0xb6, 0xb7] {
             assert!(opcode_config(SpecId::BOGOTA).is_unknown_opcode(opcode));
         }
-        assert_eq!(op::SETCODEFROM, 0xa7);
-        assert_eq!(opcode_config(SpecId::BOGOTA).static_gas(op::SETCODEFROM), 0);
-        assert_eq!(bogota.gas_params.get(GasId::SetCodeFromWrite), 9_000);
-        assert_eq!(amsterdam.gas_params.get(GasId::SetCodeFromWrite), 0);
+        assert_eq!(op::SETSELFDELEGATE, 0xa7);
+        assert_eq!(opcode_config(SpecId::BOGOTA).static_gas(op::SETSELFDELEGATE), 0);
+        assert_eq!(bogota.gas_params.get(GasId::SetSelfDelegate), 9_000);
+        assert_eq!(amsterdam.gas_params.get(GasId::SetSelfDelegate), 0);
     }
 
     #[test]
@@ -965,7 +965,7 @@ evm_versions! {
     BOGOTA {
         features: [
             EIP8141,
-            EIP8298,
+            EIP7851,
             EIP8151,
         ],
         ops: [
@@ -975,10 +975,10 @@ evm_versions! {
             FRAMEDATACOPY: VERYLOW,
             FRAMEPARAM: BASE,
             HASCLAIM: VERYLOW,
-            SETCODEFROM: ZERO,
+            SETSELFDELEGATE: ZERO,
         ],
         dynamic_gas: [
-            SetCodeFromWrite: 9000,
+            SetSelfDelegate: 9500,
         ],
     }
 }
@@ -1142,7 +1142,7 @@ macro_rules! op_instr {
     (@path $ty:ident, REVERT) => { instr::revert<$ty> };
     (@path $ty:ident, INVALID) => { instr::invalid<$ty> };
     (@path $ty:ident, SELFDESTRUCT) => { instr::selfdestruct<$ty> };
-    (@path $ty:ident, SETCODEFROM) => { instr::setcodefrom<$ty> };
+    (@path $ty:ident, SETSELFDELEGATE) => { instr::setselfdelegate<$ty> };
     (@path $ty:ident, APPROVE) => { instr::approve<$ty> };
     (@path $ty:ident, TXPARAM) => { instr::txparam<$ty> };
     (@path $ty:ident, FRAMEDATALOAD) => { instr::framedataload<$ty> };

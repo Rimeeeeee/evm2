@@ -233,18 +233,11 @@ pub trait Host<T: EvmTypesHost> {
         refill
     }
 
-    /// Rejects adoption outside the account's own code before accessing its source.
-    fn check_code_adoption(&mut self, _message: &Message<T>) -> Result<(), HostError> {
-        Err(InstrStop::OpcodeNotFound.into())
-    }
-
-    /// Records another account's code for deferred adoption, charging dynamic gas.
-    /// Call [`Self::check_code_adoption`] first with the executing message.
-    fn set_code_from(
+    /// Records a deferred EIP-7851 delegation for an eligible authority.
+    fn set_self_delegate(
         &mut self,
-        _contract: &Address,
-        _source: &Address,
-        _gas: &mut Gas,
+        _authority: &Address,
+        _delegate: &Address,
     ) -> Result<bool, HostError> {
         Err(InstrStop::OpcodeNotFound.into())
     }

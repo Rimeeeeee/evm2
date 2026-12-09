@@ -277,7 +277,7 @@ pub fn validate_one_auth<'a, T: EvmTypes>(
     // Reject an authority that already carries non-delegation code; otherwise non-empty code is
     // necessarily a valid delegation.
     let delegated_now = !code.is_empty();
-    if delegated_now && !code.is_eip7702() {
+    if delegated_now && (!code.is_eip7702() || code.is_ecdsa_disabled()) {
         return Ok(None);
     }
     if authorization.nonce() != authority_nonce {

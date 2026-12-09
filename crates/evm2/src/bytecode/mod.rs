@@ -39,6 +39,9 @@ pub enum Eip7702DecodeError {
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum BytecodeDecodeError {
+    /// Hash-only code adoption is not supported.
+    #[error("Hash-only code adoption is not supported")]
+    UnsupportedCodeAdoption,
     /// EIP-7702 decode error.
     #[error(transparent)]
     Eip7702(#[from] Eip7702DecodeError),
@@ -200,6 +203,19 @@ impl Bytecode {
         Self::from_valid_eip7702(raw)
     }
 
+    /// Creates an EIP-7851 delegation with protocol ECDSA authentication disabled.
+    #[inline]
+    pub fn new_eip7851(address: Address) -> Self {
+        let raw: Bytes = [EIP7702_MAGIC_BYTES, &[1], &address[..]].concat().into();
+        Self::from_valid_eip7702(raw)
+    }
+
+    /// Whether this delegation has irreversibly disabled protocol ECDSA authentication.
+    #[inline]
+    pub fn is_ecdsa_disabled(&self) -> bool {
+        self.is_eip7702() && self.original_byte_slice()[2] == 1
+    }
+
     /// Creates a new raw [`Bytecode`].
     ///
     /// Returns an error on incorrect bytecode format.
@@ -243,7 +259,7 @@ impl Bytecode {
         if !bytes.starts_with(EIP7702_MAGIC_BYTES) {
             return Err(Eip7702DecodeError::InvalidMagic);
         }
-        if bytes[2] != EIP7702_VERSION {
+        if bytes[2] != EIP7702_VERSION && bytes[2] != 1 {
             return Err(Eip7702DecodeError::UnsupportedVersion);
         }
         Ok(())

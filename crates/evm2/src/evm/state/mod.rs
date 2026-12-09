@@ -603,11 +603,6 @@ impl<'a> State<'a> {
         self.transient_storage.clear();
     }
 
-    /// Returns the adoption recorded for an account without exposing it as deployed code.
-    pub(crate) fn pending_code(&self, address: &Address) -> Option<&PendingCode> {
-        self.pending_code.get(address)
-    }
-
     /// Replaces an account's pending adoption with normal call-frame rollback semantics.
     pub(crate) fn record_pending_code(&mut self, address: Address, code: PendingCode) {
         let previous = self.pending_code.insert(address, code);
@@ -623,7 +618,7 @@ impl<'a> State<'a> {
             });
             let mut account = self.account(address)?;
             if account.code_hash() != code.hash {
-                account.adopt_code(code.hash, code.code);
+                account.set_code(code.hash, code.code);
             }
         }
         Ok(())

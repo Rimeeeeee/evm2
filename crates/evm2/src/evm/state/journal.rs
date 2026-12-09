@@ -86,7 +86,7 @@ pub enum JournalEntry {
 /// Existing bytecode retained until a deferred adoption is written.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingCode {
-    /// Hash captured when SETCODEFROM validates its source.
+    /// Hash of the pending delegation designator.
     pub hash: B256,
     /// Bytecode for that hash, retained independently of subsequent source changes.
     pub code: Bytecode,

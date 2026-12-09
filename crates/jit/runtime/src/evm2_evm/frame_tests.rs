@@ -257,14 +257,14 @@ fn repeated_frames_reuse_compilations_and_release_cleared_programs() {
     }
 }
 
-fn run_code_adoption(backend: Option<&JitBackend>, revert: bool) -> TxResultWithState {
+fn run_self_delegation(backend: Option<&JitBackend>, revert: bool) -> TxResultWithState {
     let sender = Address::with_last_byte(0xa0);
     let body = Address::with_last_byte(0xb0);
     let source = Address::with_last_byte(0xc0);
     let beneficiary = Address::with_last_byte(0xd0);
     let mut code = vec![op::PUSH20];
     code.extend_from_slice(source.as_slice());
-    code.extend_from_slice(&[op::SETCODEFROM, op::POP]);
+    code.extend_from_slice(&[op::SETSELFDELEGATE, op::POP]);
     if revert {
         code.extend_from_slice(&[op::PUSH0, op::PUSH0, op::REVERT]);
     } else {
@@ -275,8 +275,8 @@ fn run_code_adoption(backend: Option<&JitBackend>, revert: bool) -> TxResultWith
     let mut database = InMemoryDB::default();
     for (address, balance, code) in [
         (sender, 1_000_000_000, Bytecode::default()),
-        (body, 7, Bytecode::new_legacy(code.into())),
-        (source, 0, Bytecode::new_legacy(Bytes::from_static(&[op::STOP]))),
+        (body, 7, Bytecode::new_eip7702(source)),
+        (source, 0, Bytecode::new_legacy(code.into())),
     ] {
         database.insert_account_info(
             &address,
@@ -298,7 +298,7 @@ fn run_code_adoption(backend: Option<&JitBackend>, revert: bool) -> TxResultWith
 }
 
 #[test]
-fn code_adoption_and_selfdestruct_match_interpreter_jit_aot_and_reloaded_artifacts() {
+fn self_delegation_and_selfdestruct_match_interpreter_jit_aot_and_reloaded_artifacts() {
     for aot in [false, true] {
         let store = Arc::new(RuntimeArtifactStore::new().unwrap()) as Arc<dyn ArtifactStore>;
         let config = RuntimeConfig {
@@ -319,9 +319,9 @@ fn code_adoption_and_selfdestruct_match_interpreter_jit_aot_and_reloaded_artifac
                 backend = JitBackend::new(config.clone()).unwrap();
             }
             for revert in [false, true] {
-                let interpreted = run_code_adoption(None, revert);
+                let interpreted = run_self_delegation(None, revert);
                 let before = backend.stats().lookup_hits;
-                let compiled = run_code_adoption(Some(&backend), revert);
+                let compiled = run_self_delegation(Some(&backend), revert);
                 assert_eq!(interpreted.result.status, !revert);
                 assert_eq!(compiled.result, interpreted.result);
                 assert_eq!(compiled.pending_state, interpreted.pending_state);

@@ -97,6 +97,7 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
     let mut code = account.code;
     let mut code_address = to;
     if features.contains(EvmFeatures::EIP7702)
+        && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
         && let Some(delegated_address) = code.eip7702_address()
     {
         cost += gas_params.get(GasId::WarmStorageReadCost);
@@ -561,18 +562,17 @@ pub fn create_with<T: EvmTypesHost>(
 }
 
 #[instruction(dynamic_gas)]
-pub fn setcodefrom(cx: _, [source]: [Word]) -> Result<out> {
+pub fn setselfdelegate(cx: _, [delegate]: [Word]) -> Result<out> {
     require_non_staticcall(cx.state)?;
-    let message = cx.state.message();
-    cx.state.host().check_code_adoption(message).map_err(|error| cx.state.fail(error))?;
-    let source = source.to_address();
-    let destination = cx.state.message().destination;
-    let adopted = cx
+    cx.gas.spend(cx.state.gas_params().get(GasId::SetSelfDelegate))?;
+    let delegate = delegate.to_address();
+    let authority = cx.state.message().destination;
+    let changed = cx
         .state
         .host()
-        .set_code_from(&destination, &source, cx.gas)
+        .set_self_delegate(&authority, &delegate)
         .map_err(|error| cx.state.fail(error))?;
-    out.write(Word::from(adopted));
+    out.write(Word::from(changed));
 }
 
 #[instruction(dynamic_gas)]

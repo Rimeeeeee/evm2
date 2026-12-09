@@ -511,7 +511,7 @@ impl<'a> GethTraceBuilder<'a> {
                 db,
                 code_enabled,
                 storage_enabled,
-                features.contains(EvmFeatures::EIP8298),
+                features.contains(EvmFeatures::EIP7851),
             )
         } else {
             Self::geth_prestate_pre_traces(
@@ -519,7 +519,7 @@ impl<'a> GethTraceBuilder<'a> {
                 db,
                 code_enabled,
                 storage_enabled,
-                features.contains(EvmFeatures::EIP8298),
+                features.contains(EvmFeatures::EIP7851),
             )
         }
     }

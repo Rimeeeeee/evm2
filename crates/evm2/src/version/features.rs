@@ -261,8 +261,8 @@ evm_features! {
     ///
     /// Default: off
     FRAME_PROOF_PLACEHOLDERS,
-    /// Applies [EIP-8298](https://eips.ethereum.org/EIPS/eip-8298) code adoption.
-    EIP8298,
+    /// Applies [EIP-7851](https://eips.ethereum.org/EIPS/eip-7851) self-delegation.
+    EIP7851,
     /// Applies [EIP-8151](https://eips.ethereum.org/EIPS/eip-8151) recovery restrictions.
     EIP8151,
 }

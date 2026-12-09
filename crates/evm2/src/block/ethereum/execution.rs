@@ -456,17 +456,6 @@ fn execute_system_calls<T: EvmTypes>(
     on_state_update: &mut impl FnMut(StateUpdate),
     calls: &[SystemTx],
 ) -> Result<Vec<TxResult<T>>, BlockExecutionError> {
-    if evm.feature(EvmFeatures::EIP8298) {
-        let (results, executed) =
-            evm.system_call_group(calls.iter().cloned()).map_err(map_handler_error)?;
-        for (call, result) in calls.iter().zip(&results) {
-            validate_system_call::<T>(call.system_contract_address, result)?;
-        }
-        let outcome = executed.detach();
-        let _ =
-            commit_detached_transaction(evm, block_state, stream_state, on_state_update, outcome);
-        Ok(results)
-    } else {
         calls
             .iter()
             .map(|call| {
@@ -482,7 +471,6 @@ fn execute_system_calls<T: EvmTypes>(
                 ))
             })
             .collect()
-    }
 }
 
 fn validate_system_call<T: EvmTypes>(

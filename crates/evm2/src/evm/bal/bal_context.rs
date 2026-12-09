@@ -342,14 +342,6 @@ impl StateChangeSink for BalContext {
     type Error = Infallible;
 
     #[inline]
-    fn code_adopted(&mut self, address: Address) -> Result<(), Self::Error> {
-        if let Some(bal) = self.bal_builder.as_mut() {
-            bal.accounts.entry(address).or_default().account_info.mark_code_adopted(self.bal_index);
-        }
-        Ok(())
-    }
-
-    #[inline]
     fn account(&mut self, change: AccountChangeRef<'_>) -> Result<(), Self::Error> {
         self.writer().map_or(Ok(()), |mut writer| writer.account(change))
     }
@@ -391,42 +383,6 @@ mod tests {
     use alloy_primitives::{Address, U256, bytes};
 
     const ADDRESS: Address = Address::repeat_byte(0xab);
-
-    #[test]
-    fn adopted_preblock_code_loads_without_caching_an_empty_placeholder() {
-        let code = Bytecode::new_raw(bytes!("6000"));
-        for complete in [false, true] {
-            let mut database = InMemoryDB::default();
-            database.insert_account_info(
-                &Address::repeat_byte(0xcd),
-                AccountInfo::default().with_code(code.clone()),
-            );
-            database.insert_account_info(&ADDRESS, AccountInfo::default());
-            let index = BlockAccessIndex::new(1);
-            let changes = AccountChanges {
-                address: ADDRESS,
-                balance_changes: complete
-                    .then(|| BalanceChange::new(index, U256::from(9)))
-                    .into_iter()
-                    .collect(),
-                nonce_changes: complete.then(|| NonceChange::new(index, 1)).into_iter().collect(),
-                code_changes: vec![CodeChange::new_hash(index, code.hash_slow())],
-                ..Default::default()
-            };
-            let bal = Bal::try_from(vec![changes]).unwrap();
-            let mut state = State::new(database);
-            state.set_bal(Arc::new(bal));
-            state.set_bal_index(BlockAccessIndex::new(2));
-            let mut account = state.account(&ADDRESS).unwrap();
-            assert_eq!(account.code_hash(), code.hash_slow());
-            assert!(account.get().unwrap().code.is_none());
-            assert_eq!(account.load_code().unwrap(), code);
-            account.set_balance(U256::from(10));
-            drop(account);
-            state.commit_transaction();
-            assert_eq!(state.account(&ADDRESS).unwrap().load_code().unwrap(), code);
-        }
-    }
 
     #[test]
     fn account_info_lookup_obeys_coverage_and_fallback() {

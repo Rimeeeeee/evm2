@@ -177,8 +177,6 @@ bitflags! {
         const DISCARDS_STORAGE = 1 << 5;
         /// The present overlay account's code has been modified.
         const CODE_CHANGED = 1 << 6;
-        /// The last code write adopted an existing code hash.
-        const CODE_ADOPTED = 1 << 7;
     }
 }
 
@@ -222,7 +220,6 @@ impl Account {
     pub(crate) const fn mark_created(&mut self) {
         self.flags = self
             .flags
-            .difference(AccountFlags::CODE_ADOPTED)
             .union(AccountFlags::CREATED.union(AccountFlags::CODE_CHANGED));
     }
 
@@ -284,7 +281,6 @@ impl Account {
             created: self.is_created(),
             selfdestructed: self.flags.contains(AccountFlags::DESTROYED),
             touched: self.flags.contains(AccountFlags::TOUCHED),
-            code_adopted: self.flags.contains(AccountFlags::CODE_ADOPTED),
             code: self.changed_code(),
             storage: &self.storage,
         }
@@ -616,14 +612,6 @@ impl<'a, 'db> AccountHandle<'a, 'db> {
         account.code_hash = code_hash;
         account.code = Some(code);
         self.tracked.flags.insert(AccountFlags::CODE_CHANGED);
-        self.tracked.flags.remove(AccountFlags::CODE_ADOPTED);
-    }
-
-    /// Adopts existing code without recording another bytecode deployment in the BAL.
-    #[inline]
-    pub fn adopt_code(&mut self, code_hash: B256, code: Bytecode) {
-        self.set_code(code_hash, code);
-        self.tracked.flags.insert(AccountFlags::CODE_ADOPTED);
     }
 
     /// Sets the account code, computing its hash, touching the account and recording a revert

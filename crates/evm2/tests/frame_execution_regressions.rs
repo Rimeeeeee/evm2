@@ -1173,7 +1173,7 @@ mod extensions {
     }
 
     #[test]
-    fn setcodefrom_recent_root_address_is_an_ordinary_contract() {
+    fn setselfdelegate_recent_root_address_is_an_ordinary_contract() {
         let recent_root = alloy_eips::eip8272::RECENT_ROOT_ADDRESS;
         let mut code = vec![0x73];
         code.extend_from_slice(BODY.as_slice());
@@ -1197,7 +1197,7 @@ mod extensions {
 }
 
 #[test]
-fn setcodefrom_frame_writeback_is_visible_and_atomic_rollback_restores_it() {
+fn setselfdelegate_frame_writeback_is_visible_and_atomic_rollback_restores_it() {
     let mut adopter = vec![0x73];
     adopter.extend_from_slice(OTHER.as_slice());
     adopter.extend_from_slice(&[0xa7, 0x50, 0x00]);

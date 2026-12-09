@@ -190,8 +190,8 @@ gas_ids! {
     Custom6;
     /// Reserved custom gas parameter slot 7.
     Custom7;
-    /// SETCODEFROM account write charge.
-    SetCodeFromWrite;
+    /// Flat SETSELFDELEGATE charge.
+    SetSelfDelegate;
 }
 
 /// Dynamic gas parameter table.

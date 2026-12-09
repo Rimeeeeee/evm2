@@ -409,10 +409,10 @@ mod eip8151_tests {
     }
 
     #[test]
-    fn recovery_observes_adopted_code_and_its_rollback() {
+    fn recovery_observes_retired_delegation_and_its_rollback() {
         let (address, input) = signed_input();
         let source = Address::with_last_byte(0x33);
-        let mut evm = recovery_evm(SpecId::BOGOTA, address, None);
+        let mut evm = recovery_evm(SpecId::BOGOTA, address, Some(Bytecode::new_eip7702(source)));
         evm.overlay_db_mut().insert_account_info(
             &source,
             AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0]))),
@@ -423,7 +423,7 @@ mod eip8151_tests {
             address.into_word().as_slice()
         );
         let checkpoint = evm.state().checkpoint();
-        assert!(evm.set_code_from(&address, &source, &mut Gas::new(100_000)).unwrap());
+        assert!(evm.set_self_delegate(&address, &source).unwrap());
         evm.state_mut().commit_pending_codes().unwrap();
         let mut gas = GasTracker::new(3_200);
         assert!(recover(&mut evm, &input, &mut gas).unwrap().bytes().is_empty());

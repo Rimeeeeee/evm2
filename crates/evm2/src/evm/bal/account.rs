@@ -188,15 +188,6 @@ pub struct AccountInfoBal {
 }
 
 impl AccountInfoBal {
-    /// Marks the final code write at this index as hash adoption.
-    pub(crate) fn mark_code_adopted(&mut self, index: BlockAccessIndex) {
-        if let Some(change) = self.code.changes.last_mut()
-            && change.block_access_index == index
-        {
-            change.adopted = true;
-        }
-    }
-
     /// Populate account info from BAL. Return true if account info got changed
     ///
     /// Account extensions are not represented in the BAL and are left unchanged.

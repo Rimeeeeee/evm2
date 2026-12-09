@@ -989,22 +989,18 @@ fn do_return_range<T: EvmTypesHost>(
 }
 
 #[inline]
-pub unsafe fn __revmc_builtin_setcodefrom<T: EvmTypesHost>(
+pub unsafe fn __revmc_builtin_setselfdelegate<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
-    source: &mut EvmWord,
+    delegate: &mut EvmWord,
 ) -> BuiltinResult {
     require_non_staticcall(ecx)?;
-    let message = ecx.message();
-    let destination = ecx.message().destination;
-    let address = source.to_address();
-    // SAFETY: The context exclusively owns the interpreter borrow; its gas is stored separately.
-    let interpreter = unsafe { ecx.interpreter.as_mut() };
-    interpreter.host().check_code_adoption(message).map_err(|error| interpreter.fail(error))?;
-    let adopted = interpreter
-        .host()
-        .set_code_from(&destination, &address, &mut ecx.gas)
+    ecx.gas.spend(ecx.gas_params().get(GasId::SetSelfDelegate))?;
+    let authority = ecx.message().destination;
+    let address = delegate.to_address();
+    let interpreter = ecx.interpreter_mut();
+    let changed = interpreter.host().set_self_delegate(&authority, &address)
         .map_err(|error| interpreter.fail(error))?;
-    *source = EvmWord::from(Word::from(adopted));
+    *delegate = EvmWord::from(Word::from(changed));
     Ok(())
 }
 
@@ -1129,7 +1125,7 @@ mod abi {
         __revmc_builtin_do_return(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2], result: InstrStop) -> BuiltinResult;
         __revmc_builtin_do_return_cc(ecx: &mut EvmContext<'_, '_, '_, T>, offset: u64, len: u64, result: InstrStop) -> BuiltinResult;
         __revmc_builtin_selfdestruct(ecx: &mut EvmContext<'_, '_, '_, T>, target: &mut EvmWord) -> BuiltinResult;
-        __revmc_builtin_setcodefrom(ecx: &mut EvmContext<'_, '_, '_, T>, source: &mut EvmWord) -> BuiltinResult;
+        __revmc_builtin_setselfdelegate(ecx: &mut EvmContext<'_, '_, '_, T>, source: &mut EvmWord) -> BuiltinResult;
         __revmc_builtin_approve(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 3]) -> BuiltinResult;
         __revmc_builtin_txparam(ecx: &mut EvmContext<'_, '_, '_, T>, param: &mut EvmWord) -> BuiltinResult;
         __revmc_builtin_framedataload(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;

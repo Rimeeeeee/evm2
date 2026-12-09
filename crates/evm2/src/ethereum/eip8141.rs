@@ -744,6 +744,7 @@ fn execute_frame<T: EvmTypes>(
         let mut code_address = target;
         if !precompile
             && host.feature(EvmFeatures::EIP7702)
+            && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
             && let Some(delegate) = code.eip7702_address()
         {
             gas.spend(warm)?;

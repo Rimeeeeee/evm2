@@ -508,7 +508,7 @@ pub fn validate_sender_and_bump_nonce<'a, T: EvmTypes>(
     let mut sender = host.state.account(&caller)?;
     if has_eip3607 && !sender.is_empty_code_hash() {
         let code = sender.load_code()?;
-        if !code.is_empty() && !(has_eip7702 && code.is_eip7702()) {
+        if !code.is_empty() && !(has_eip7702 && code.is_eip7702() && !code.is_ecdsa_disabled()) {
             return Err(HandlerError::RejectCallerWithCode);
         }
     }
@@ -665,7 +665,8 @@ pub fn prepare_initial_frame<'a, T: EvmTypes>(
             // An empty recipient is never delegated, so the charge above and the resolution below
             // are mutually exclusive.
             if host.feature(EvmFeatures::EIP7702)
-                && let Some(delegated_address) = code.eip7702_address()
+                && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
+            && let Some(delegated_address) = code.eip7702_address()
             {
                 if host.feature(EvmFeatures::EIP2780) {
                     // Delegation-target access, EIP-2929 warm/cold: charge the warm access first

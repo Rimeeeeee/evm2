@@ -426,7 +426,7 @@ fn try_range_fold(
         | op::DUP1..=op::DUP16
         | op::SWAP1..=op::SWAP16
         | op::LOG0..=op::LOG4
-        | op::SETCODEFROM
+        | op::SETSELFDELEGATE
         | op::APPROVE
         | op::TXPARAM
         | op::FRAMEDATALOAD
