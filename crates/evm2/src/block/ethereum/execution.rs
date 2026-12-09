@@ -2,7 +2,7 @@
 
 use super::dao_fork;
 use crate::{
-    AnyError, Evm, EvmFeatures, EvmTypes, SpecId, TxResult, TxResultWithState, TxStateChanges,
+    AnyError, Evm, EvmTypes, SpecId, TxResult, TxResultWithState, TxStateChanges,
     block::{
         BlockExecutionError, BlockState, BlockValidationError, CommitChanges,
         InternalBlockExecutionError, InvalidTxError, StateUpdate, map_database_error,

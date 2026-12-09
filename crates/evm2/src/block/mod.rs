@@ -264,6 +264,17 @@ pub trait BlockExecutor: Sized {
     fn validate_transaction_gas_limit(&mut self, gas_limit: u64)
     -> Result<(), BlockExecutionError>;
 
+    /// Validates all gas reservations declared by a transaction.
+    fn validate_transaction_gas(
+        &mut self,
+        tx: &Self::Transaction,
+    ) -> Result<(), BlockExecutionError>
+    where
+        Self::Transaction: alloy_consensus::Transaction,
+    {
+        self.validate_transaction_gas_limit(alloy_consensus::Transaction::gas_limit(tx))
+    }
+
     /// Executes a transaction and detaches its state changes without committing them.
     fn execute_transaction_without_commit(
         &mut self,

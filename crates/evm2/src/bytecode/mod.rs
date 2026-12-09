@@ -39,9 +39,6 @@ pub enum Eip7702DecodeError {
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum BytecodeDecodeError {
-    /// Hash-only code adoption is not supported.
-    #[error("Hash-only code adoption is not supported")]
-    UnsupportedCodeAdoption,
     /// EIP-7702 decode error.
     #[error(transparent)]
     Eip7702(#[from] Eip7702DecodeError),

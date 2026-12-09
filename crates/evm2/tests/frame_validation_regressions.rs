@@ -360,21 +360,24 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
 }
 
 #[test]
-fn frame_transaction_total_gas_cap_includes_state_gas() {
+fn frame_transaction_state_gas_is_not_subject_to_the_legacy_total_cap() {
     let version = Version::new(SpecId::BOGOTA);
     let (cap, execution_cap) = version.tx_gas_caps();
     let mut tx = payload();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     assert!(gas.execution < execution_cap);
-    tx.frames[1].limits.state += cap - gas.maximum;
+    tx.frames[1].limits.state += cap + 1 - gas.maximum;
     let block = BlockEnvExt { gas_limit: U256::from(cap + 1), ..Default::default() };
     let (mut evm, reads) = evm(version, block);
     assert!(matches!(evm.validate_tx(&recovered(tx.clone())), Err(HandlerError::Database(_))));
     assert_eq!(reads.load(Ordering::Relaxed), 1);
-    tx.frames[1].limits.state += 1;
+    tx.frames[1].limits.execution += execution_cap - gas.execution + 1;
     assert_eq!(
         evm.validate_tx(&recovered(tx)),
-        Err(HandlerError::TxGasLimitGreaterThanCap { gas_limit: cap + 1, cap })
+        Err(HandlerError::TxGasLimitGreaterThanCap {
+            gas_limit: execution_cap + 1,
+            cap: execution_cap,
+        })
     );
     assert_eq!(reads.load(Ordering::Relaxed), 1);
 }

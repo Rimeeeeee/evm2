@@ -130,9 +130,6 @@ impl TryFrom<&AlloyCodeChange> for BalCodeChange {
     type Error = BytecodeDecodeError;
 
     fn try_from(change: &AlloyCodeChange) -> Result<Self, Self::Error> {
-        if change.adopted_code_hash().is_some() {
-            return Err(BytecodeDecodeError::UnsupportedCodeAdoption);
-        }
         let bytecode = Bytecode::new_raw_checked(change.new_code().clone())?;
         let hash = change.code_hash();
         bytecode.seed_hash(hash);

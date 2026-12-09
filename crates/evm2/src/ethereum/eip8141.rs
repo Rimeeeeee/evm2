@@ -1,6 +1,6 @@
 //! Frame transaction preparation and execution.
 
-use super::{validate_block_gas_limit, validate_chain_id, validate_tx_gas_limit_cap};
+use super::{validate_block_gas_limit, validate_chain_id};
 use crate::{
     Evm, EvmFeatures, EvmTypes, HostError, TxResult, TxResultExt, Version,
     bytecode::Bytecode,
@@ -235,7 +235,6 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
     if tx.frames.is_empty() || tx.frames.len() > MAX_FRAMES {
         return Err(invalid(FrameTransactionError::InvalidFrameCount));
     }
-    validate_tx_gas_limit_cap(host.version(), gas.maximum)?;
     if gas.execution > host.version().tx_gas_limit_cap {
         return Err(HandlerError::TxGasLimitGreaterThanCap {
             gas_limit: gas.execution,

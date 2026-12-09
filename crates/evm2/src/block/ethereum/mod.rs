@@ -428,7 +428,7 @@ where
         GasOutput::new_with_regular(tx_gas_used, regular_gas_used, state_gas_used)
     }
 
-    fn validate_transaction_gas<'tx>(
+    fn prepare_transaction_gas<'tx>(
         &mut self,
         tx: &'tx R::Transaction,
     ) -> Result<Option<FrameGasReservation<'tx>>, BlockExecutionError> {
@@ -564,6 +564,13 @@ where
         Ok(())
     }
 
+    fn validate_transaction_gas(
+        &mut self,
+        tx: &Self::Transaction,
+    ) -> Result<(), BlockExecutionError> {
+        self.prepare_transaction_gas(tx).map(|_| ())
+    }
+
     fn execute_transaction_with_commit_condition(
         &mut self,
         tx: impl ExecutableTx<Self>,
@@ -572,7 +579,7 @@ where
         let (transaction, tx) = tx.into_parts();
         let tx = tx.borrow();
         self.set_transaction_block_access_index();
-        let frame_gas = self.validate_transaction_gas(tx)?;
+        let frame_gas = self.prepare_transaction_gas(tx)?;
         let blob_gas_used = tx.blob_gas_used().unwrap_or_default();
         self.validate_transaction_blob_gas(blob_gas_used)?;
         let tx_type = tx.tx_type();
@@ -599,7 +606,7 @@ where
         let (transaction, tx) = tx.into_parts();
         let tx = tx.borrow();
         self.set_transaction_block_access_index();
-        let frame_gas = self.validate_transaction_gas(tx)?;
+        let frame_gas = self.prepare_transaction_gas(tx)?;
         let blob_gas_used = tx.blob_gas_used().unwrap_or_default();
         self.validate_transaction_blob_gas(blob_gas_used)?;
         let tx_type = tx.tx_type();

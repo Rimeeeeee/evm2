@@ -28,7 +28,7 @@ use crate::{
     utils::right_pad,
     version::GasId,
 };
-use alloy_primitives::{Address, B256, Bytes};
+use alloy_primitives::{Address, B256, Bytes, b256, keccak256};
 
 /// `ecrecover` precompile function. Read more about input and output format in [this module
 /// docs](self).
@@ -57,6 +57,7 @@ pub fn run<T: EvmTypesHost>(
     };
     if evm.feature(EvmFeatures::EIP8151) {
         let digest = B256::from_slice(msg);
+        let input = *input;
         let address = Address::from_word(recovered.into());
         let warm_cost = evm.version().gas_params.get(GasId::WarmStorageReadCost);
         let access_cost = if evm.state().is_account_warm(&address) {
@@ -69,17 +70,30 @@ pub fn run<T: EvmTypesHost>(
         account.warm();
         let code = account.load_code()?;
         let raw = code.original_byte_slice();
-        let permitted = raw.is_empty()
-            || (raw.len() == EIP7702_BYTECODE_LEN
-                && raw.starts_with(EIP7702_MAGIC_BYTES)
-                && raw[2] == EIP7702_VERSION);
+        let permitted = is_ecrecover_code_permitted(raw);
         drop(account);
         evm.inspect_ecrecover(address, digest, permitted);
         if !permitted {
-            return Ok(PrecompileOutput::new(Bytes::new()));
+            const VOUCH_PREFIX: B256 =
+                b256!("0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19");
+            let mut preimage = [0; 160];
+            preimage[..32].copy_from_slice(VOUCH_PREFIX.as_slice());
+            preimage[32..].copy_from_slice(input.as_ref());
+            let slot = keccak256(preimage).into();
+            if evm.state_mut().tload(&address, &slot).is_zero() {
+                return Ok(PrecompileOutput::new(Bytes::new()));
+            }
         }
     }
     Ok(PrecompileOutput::new(recovered.to_vec().into()))
+}
+
+/// Returns the EIP-8151 raw-code class, independently of transient signature vouches.
+pub fn is_ecrecover_code_permitted(raw: &[u8]) -> bool {
+    raw.is_empty()
+        || (raw.len() == EIP7702_BYTECODE_LEN
+            && raw.starts_with(EIP7702_MAGIC_BYTES)
+            && raw[2] == EIP7702_VERSION)
 }
 
 pub(crate) fn ecrecover_bytes(sig: &[u8; 64], recid: u8, msg: &[u8; 32]) -> Option<[u8; 32]> {
@@ -258,6 +272,7 @@ mod eip8151_tests {
     };
     use ::k256::ecdsa::SigningKey;
     use alloc::vec;
+    use alloy_primitives::U256;
 
     fn signed_input() -> (Address, [u8; 128]) {
         let key = SigningKey::from_slice(&[0x11; 32]).unwrap();
@@ -467,6 +482,62 @@ mod eip8151_tests {
                 };
                 assert_eq!(observer.reads, expected);
             }
+        }
+    }
+
+    #[test]
+    fn vouches_bind_the_full_signature_and_follow_transient_storage_scope() {
+        let (address, input) = signed_input();
+        let mut preimage = keccak256(b"EIP-8151 vouch").to_vec();
+        preimage.extend_from_slice(&input);
+        let slot = keccak256(preimage).into();
+        let mut alternate = input;
+        alternate[63] = 55 - input[63];
+        let s = alloy_eips::eip8141::SECP256K1N - U256::from_be_slice(&input[96..]);
+        alternate[96..].copy_from_slice(&s.to_be_bytes::<32>());
+
+        for code in [
+            Bytecode::new_legacy(Bytes::from_static(&[0])),
+            Bytecode::new_eip7851(Address::with_last_byte(0x42)),
+        ] {
+            let mut evm = recovery_evm(SpecId::BOGOTA, address, Some(code));
+            evm.set_inspector(RecoveryObserver::default());
+            evm.state_mut().tstore(&Address::ZERO, &slot, &U256::ONE);
+            assert!(
+                recover(&mut evm, &input, &mut GasTracker::new(6_100)).unwrap().bytes().is_empty()
+            );
+
+            let checkpoint = evm.state().checkpoint();
+            evm.state_mut().tstore(&address, &slot, &U256::ONE);
+            assert!(recover(&mut evm, &input, &mut GasTracker::new(3_199)).unwrap_err().is_oog());
+            let mut gas = GasTracker::new(3_200);
+            assert_eq!(
+                recover(&mut evm, &input, &mut gas).unwrap().bytes(),
+                address.into_word().as_slice()
+            );
+            assert_eq!(gas.spent(), 3_200);
+            assert!(
+                recover(&mut evm, &alternate, &mut GasTracker::new(3_200))
+                    .unwrap()
+                    .bytes()
+                    .is_empty()
+            );
+            let features = evm.version().features;
+            evm.state_mut().rollback(checkpoint, features);
+            assert!(
+                recover(&mut evm, &input, &mut GasTracker::new(3_200)).unwrap().bytes().is_empty()
+            );
+
+            evm.state_mut().tstore(&address, &slot, &U256::ONE);
+            evm.state_mut().clear_transient_storage();
+            assert!(
+                recover(&mut evm, &input, &mut GasTracker::new(3_200)).unwrap().bytes().is_empty()
+            );
+            let observer = evm.clear_inspector_as::<RecoveryObserver>().unwrap();
+            assert_eq!(observer.reads, vec![(address, B256::from_slice(&input[..32]), false); 5]);
+            evm.state_mut().commit_transaction();
+            let account = &evm.state().bal_builder().unwrap().accounts[&address];
+            assert!(account.storage.storage.is_empty());
         }
     }
 }
