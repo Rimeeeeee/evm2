@@ -666,7 +666,7 @@ pub fn prepare_initial_frame<'a, T: EvmTypes>(
             // are mutually exclusive.
             if host.feature(EvmFeatures::EIP7702)
                 && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
-            && let Some(delegated_address) = code.eip7702_address()
+                && let Some(delegated_address) = code.eip7702_address()
             {
                 if host.feature(EvmFeatures::EIP2780) {
                     // Delegation-target access, EIP-2929 warm/cold: charge the warm access first

@@ -218,9 +218,7 @@ impl Account {
     /// Marks the account as created during the transaction.
     #[inline]
     pub(crate) const fn mark_created(&mut self) {
-        self.flags = self
-            .flags
-            .union(AccountFlags::CREATED.union(AccountFlags::CODE_CHANGED));
+        self.flags = self.flags.union(AccountFlags::CREATED.union(AccountFlags::CODE_CHANGED));
     }
 
     /// Marks the account as created and discards its old storage.

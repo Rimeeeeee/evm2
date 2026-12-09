@@ -456,21 +456,21 @@ fn execute_system_calls<T: EvmTypes>(
     on_state_update: &mut impl FnMut(StateUpdate),
     calls: &[SystemTx],
 ) -> Result<Vec<TxResult<T>>, BlockExecutionError> {
-        calls
-            .iter()
-            .map(|call| {
-                let executed = evm.system_call(call.clone()).map_err(map_handler_error)?;
-                validate_system_call::<T>(call.system_contract_address, executed.result())?;
-                let outcome = executed.detach();
-                Ok(commit_detached_transaction(
-                    evm,
-                    block_state,
-                    stream_state,
-                    on_state_update,
-                    outcome,
-                ))
-            })
-            .collect()
+    calls
+        .iter()
+        .map(|call| {
+            let executed = evm.system_call(call.clone()).map_err(map_handler_error)?;
+            validate_system_call::<T>(call.system_contract_address, executed.result())?;
+            let outcome = executed.detach();
+            Ok(commit_detached_transaction(
+                evm,
+                block_state,
+                stream_state,
+                on_state_update,
+                outcome,
+            ))
+        })
+        .collect()
 }
 
 fn validate_system_call<T: EvmTypes>(

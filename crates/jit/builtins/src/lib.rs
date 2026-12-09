@@ -998,7 +998,9 @@ pub unsafe fn __revmc_builtin_setselfdelegate<T: EvmTypesHost>(
     let authority = ecx.message().destination;
     let address = delegate.to_address();
     let interpreter = ecx.interpreter_mut();
-    let changed = interpreter.host().set_self_delegate(&authority, &address)
+    let changed = interpreter
+        .host()
+        .set_self_delegate(&authority, &address)
         .map_err(|error| interpreter.fail(error))?;
     *delegate = EvmWord::from(Word::from(changed));
     Ok(())

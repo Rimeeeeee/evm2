@@ -2442,7 +2442,8 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
             return Ok(false);
         }
         let code = Bytecode::new_eip7851(*delegate);
-        self.state.record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code });
+        self.state
+            .record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code });
         Ok(true)
     }
 
