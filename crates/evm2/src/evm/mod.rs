@@ -2219,7 +2219,12 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             .as_ref()
             .filter(|_| frame_guard.evm.runner_supported == Some(true))
             .cloned();
-        let stop = if frame_guard.evm.frame_tx.as_ref().is_some_and(|runtime| runtime.is_proof()) {
+        let needs_pure_inspector =
+            frame_guard.evm.frame_tx.as_ref().is_some_and(|runtime| runtime.is_proof())
+                && (inspector.is_some()
+                    || runner.is_none()
+                    || !frame::can_run_pure_uninspected(message.code.original_byte_slice()));
+        let stop = if needs_pure_inspector {
             let mut pure = frame::PureInspector::new(inspector);
             interp_ref.run_inspect(frame_guard.evm, &mut pure)
         } else if let Some(inspector) = inspector {
@@ -2331,6 +2336,15 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         load_code: bool,
         skip_cold_load: bool,
     ) -> Result<AccountLoad, HostError> {
+        // During a pure verifier, only STATICCALL can reach this hook. Check its target
+        // before any account read, also when the caller runs in compiled code.
+        if self.current_frame.is_some()
+            && self.frame_tx.as_ref().is_some_and(|runtime| runtime.is_proof())
+            && (!self.precompiles().contains(address)
+                || (*address == Address::with_last_byte(1) && self.feature(EvmFeatures::EIP8151)))
+        {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
         // A warm read that needs no database read records nothing, so it skips the journaled
         // handle.
         if let Some(account) = self.state.warm_account(address)

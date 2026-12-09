@@ -12,6 +12,7 @@ use evm2::{
     ethereum::{TxEnvelope, ethereum_tx_registry},
     evm::{AccountInfo, InMemoryDB},
     interpreter::op,
+    registry::{FrameTransactionError, HandlerError},
 };
 use std::{
     sync::Arc,
@@ -73,7 +74,19 @@ fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> Tx
         (sender, validation.as_slice()),
         (body, body_code.as_slice()),
         (observer, observer_code.as_slice()),
-        (Address::with_last_byte(0xd0), &[op::STOP][..]),
+        (
+            Address::with_last_byte(0xd0),
+            &[
+                op::PUSH1,
+                op::ADDRESS,
+                op::POP,
+                op::PUSH0,
+                op::PUSH0,
+                op::KECCAK256,
+                op::POP,
+                op::STOP,
+            ][..],
+        ),
     ] {
         database.insert_account_info(
             &address,
@@ -97,7 +110,7 @@ fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> Tx
         ..Default::default()
     })
     .collect();
-    // A pure verifier stays interpreted, while subsequent HASCLAIM runs in compiled code.
+    // The pure verifier and subsequent HASCLAIM both run in compiled code.
     frames.insert(
         0,
         Frame {
@@ -177,7 +190,7 @@ fn native_frames_match_interpreter_with_jit_aot_and_reloaded_artifacts() {
                     assert_eq!(compiled.pending_state, interpreted.pending_state);
                     let stats = backend.stats();
                     assert!(
-                        stats.lookup_hits >= before + 3,
+                        stats.lookup_hits >= before + 4,
                         "every root must actually execute compiled code: aot={aot}, \
                          reload={reload}, state={state}, revert={revert}, \
                          previous_hits={before}, stats={stats:?}"
@@ -213,14 +226,14 @@ fn repeated_frames_reuse_compilations_and_release_cleared_programs() {
             ..Default::default()
         })
         .unwrap();
-        // These two transactions contain four unique bytecodes: validation, body and the two
+        // These two transactions contain five unique bytecodes: proof, validation, body and the two
         // observer endings. Fresh EVM instances and reverted state must not create new keys.
         for revert in [false, true] {
             let _ = run(Some(&backend), 300_000, revert, op::JUMPDEST);
         }
         let warm = backend.stats();
-        assert_eq!(warm.resident_entries, 4);
-        assert_eq!(warm.compilations_succeeded, 4);
+        assert_eq!(warm.resident_entries, 5);
+        assert_eq!(warm.compilations_succeeded, 5);
         assert_eq!(warm.compilations_failed, 0);
         for repeat in 0..32 {
             let _ = run(
@@ -230,7 +243,7 @@ fn repeated_frames_reuse_compilations_and_release_cleared_programs() {
                 op::JUMPDEST,
             );
             let stats = backend.stats();
-            assert_eq!(stats.lookup_hits, warm.lookup_hits + (repeat + 1) * 3);
+            assert_eq!(stats.lookup_hits, warm.lookup_hits + (repeat + 1) * 4);
             assert_eq!(stats.resident_entries, warm.resident_entries);
             assert_eq!(stats.compilations_dispatched, warm.compilations_dispatched);
             assert_eq!(stats.compilations_failed, 0);
@@ -328,6 +341,105 @@ fn self_delegation_and_selfdestruct_match_interpreter_jit_aot_and_reloaded_artif
                 assert!(backend.stats().lookup_hits > before);
                 assert_eq!(backend.stats().compilations_failed, 0);
             }
+        }
+    }
+}
+
+#[test]
+fn compiled_proofs_preserve_pure_context_checks_and_unreachable_code() {
+    let backend = super::tests::blocking_backend();
+    let sender = Address::with_last_byte(0xa0);
+    let verifier = Address::with_last_byte(0xd0);
+    let mut cases = vec![
+        (vec![op::PUSH1, op::ADDRESS, op::POP, op::STOP], true),
+        (vec![op::ADDRESS, op::POP, op::STOP], false),
+        (vec![op::STOP, op::ADDRESS], true),
+    ];
+    for (target, valid) in [(2, true), (1, false), (0xc0, false)] {
+        cases.push((
+            vec![
+                op::PUSH0,
+                op::PUSH0,
+                op::PUSH0,
+                op::PUSH0,
+                op::PUSH1,
+                target,
+                op::PUSH2,
+                0x03,
+                0xe8,
+                op::STATICCALL,
+                op::POP,
+                op::STOP,
+            ],
+            valid,
+        ));
+    }
+    for (code, valid) in cases {
+        let execute = |compiled| {
+            let mut database = InMemoryDB::default();
+            for (address, code) in [
+                (sender, &[op::PUSH1, 3, op::PUSH0, op::PUSH0, op::APPROVE][..]),
+                (verifier, code.as_slice()),
+            ] {
+                database.insert_account_info(
+                    &address,
+                    AccountInfo::default()
+                        .with_balance(U256::from(1_000_000))
+                        .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+                );
+            }
+            let mut evm = Evm::<BaseEvmTypes>::new(
+                SpecId::BOGOTA,
+                BlockEnvExt::default(),
+                ethereum_tx_registry(SpecId::BOGOTA),
+                database,
+                Precompiles::base(SpecId::BOGOTA),
+            );
+            if compiled {
+                evm.set_interpreter_runner(JitInterpreterRunner::new(backend.clone()));
+            }
+            let tx = TxEip8141 {
+                sender,
+                chain_id: 1,
+                frames: vec![
+                    Frame {
+                        mode: FrameMode::Proof,
+                        target: verifier.into(),
+                        data: Bytes::from(vec![1; 64]),
+                        limits: FrameLimits { execution: 10_000, state: 0 },
+                        ..Default::default()
+                    },
+                    Frame {
+                        mode: FrameMode::Verify,
+                        flags: 3,
+                        limits: FrameLimits { execution: 10_000, state: 0 },
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            evm.transact(&Recovered::new_unchecked(TxEnvelope::Eip8141(tx), sender))
+                .map(|result| result.detach())
+        };
+        let interpreted = execute(false);
+        let before = backend.stats().lookup_hits;
+        let compiled = execute(true);
+        if code.contains(&op::STATICCALL) {
+            assert!(
+                backend.stats().lookup_hits > before,
+                "STATICCALL proof must run compiled: {code:?}"
+            );
+        }
+        if valid {
+            let interpreted = interpreted.unwrap();
+            let compiled = compiled.unwrap();
+            assert_eq!(compiled.result, interpreted.result, "{code:?}");
+            assert_eq!(compiled.pending_state, interpreted.pending_state, "{code:?}");
+        } else {
+            let expected =
+                HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed);
+            assert_eq!(interpreted.unwrap_err(), expected, "{code:?}");
+            assert_eq!(compiled.unwrap_err(), expected, "{code:?}");
         }
     }
 }

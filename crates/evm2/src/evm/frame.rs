@@ -536,8 +536,7 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
     }
 }
 
-/// A proof-only instruction guard. Compiled runners are bypassed while this is active,
-/// so the same restrictions hold with an interpreter, JIT, or AOT configured on the node.
+/// A proof-only instruction guard for code requiring per-instruction checks.
 pub(super) struct PureInspector<'a, T: EvmTypes> {
     inner: Option<&'a mut dyn Inspector<T>>,
 }
@@ -554,20 +553,8 @@ impl<T: EvmTypes> Inspector<T> for PureInspector<'_, T> {
             inner.step(interp);
         }
         let opcode = interp.opcode();
-        let allowed = matches!(opcode,
-            0x00..=0x0b | 0x10..=0x1e | 0x20 | 0x34..=0x39 | 0x3d..=0x3e
-            | 0x50..=0x53 | 0x56..=0x5b | 0x5e..=0x9f | 0xe6..=0xe8 | 0xf3 | 0xfa | 0xfd);
-        let invalid_call = if opcode == 0xfa {
-            interp.stack().iter().rev().nth(1).copied().is_some_and(|word| {
-                let target = Address::from_word(B256::from(word));
-                !interp.host().precompiles().contains(&target)
-                    || (target == Address::with_last_byte(1)
-                        && interp.host().feature(EvmFeatures::EIP8151))
-            })
-        } else {
-            false
-        };
-        if !allowed || invalid_call {
+        let allowed = is_pure_opcode(opcode);
+        if !allowed {
             interp.set_stop(InstrStop::OpcodeNotFound);
         }
     }
@@ -577,6 +564,28 @@ impl<T: EvmTypes> Inspector<T> for PureInspector<'_, T> {
             inner.step_end(interp);
         }
     }
+}
+
+/// Whether every instruction can run without the pure-context inspector.
+/// Scan immediates as data; code with forbidden instructions retains the interpreter guard,
+/// including when those instructions are unreachable. STATICCALL targets are checked by the host.
+pub(super) fn can_run_pure_uninspected(code: &[u8]) -> bool {
+    let mut pc = 0;
+    while let Some(&opcode) = code.get(pc) {
+        if !is_pure_opcode(opcode) {
+            return false;
+        }
+        pc += 1 + usize::from(
+            crate::interpreter::opcode::OpCode::new_or_unknown(opcode).immediate_size(),
+        );
+    }
+    true
+}
+
+const fn is_pure_opcode(opcode: u8) -> bool {
+    matches!(opcode,
+        0x00..=0x0b | 0x10..=0x1e | 0x20 | 0x34..=0x39 | 0x3d..=0x3e
+        | 0x50..=0x53 | 0x56..=0x5b | 0x5e..=0x9f | 0xe6..=0xe8 | 0xf3 | 0xfa | 0xfd)
 }
 
 #[cfg(test)]
