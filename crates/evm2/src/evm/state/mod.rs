@@ -16,7 +16,7 @@ pub use account::{AccountFlags, AccountHandle, AccountInfo};
 pub use block::BlockStateAccumulator;
 #[cfg(feature = "account-ext")]
 pub use extension::AccountExtension;
-pub use journal::{JournalEntry, StateCheckpoint};
+pub use journal::{JournalEntry, PendingCode, StateCheckpoint};
 pub use pending::{PendingState, TxStateChanges};
 pub use storage::{StorageHandle, StorageOverlay, StorageSlot, StorageSlotHandle};
 pub use stream::{
@@ -58,6 +58,8 @@ pub struct State<'a> {
     storage_pool: storage_pool::StoragePool,
     /// Transaction-scoped EIP-1153 transient storage keyed by account address and slot.
     transient_storage: StorageKeyMap<Word>,
+    /// Pending delegations invisible until their successful outermost frame completes.
+    pending_code: AddressMap<PendingCode>,
     /// Inner state.
     inner: StateInner<'a>,
 }
@@ -70,11 +72,14 @@ pub struct State<'a> {
 pub struct StateSnapshot {
     accounts: AddressMap<Account>,
     transient_storage: StorageKeyMap<Word>,
+    pending_code: AddressMap<PendingCode>,
     cache: Cache,
     bal_context: BalContext,
     prewarm_set: PrewarmSet,
     journal: Vec<JournalEntry>,
     logs: Vec<Log>,
+    /// Logs observed by an inspector while receipt collection was disabled.
+    uncollected_logs: usize,
 }
 
 impl StateSnapshot {
@@ -84,6 +89,7 @@ impl StateSnapshot {
             accounts: self.accounts,
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: self.transient_storage,
+            pending_code: self.pending_code,
             inner: StateInner {
                 database: CacheDB {
                     cache: self.cache,
@@ -94,6 +100,7 @@ impl StateSnapshot {
                 prewarm_set: self.prewarm_set,
                 journal: self.journal,
                 logs: self.logs,
+                uncollected_logs: self.uncollected_logs,
             },
         }
     }
@@ -113,11 +120,13 @@ impl State<'_> {
         StateSnapshot {
             accounts: self.accounts.clone(),
             transient_storage: self.transient_storage.clone(),
+            pending_code: self.pending_code.clone(),
             cache: self.database.cache.clone(),
             bal_context: self.database.bal_context.clone(),
             prewarm_set: self.prewarm_set.clone(),
             journal: self.journal.clone(),
             logs: self.logs.clone(),
+            uncollected_logs: self.uncollected_logs,
         }
     }
 
@@ -145,10 +154,12 @@ impl State<'_> {
             accounts: AddressMap::default(),
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: StorageKeyMap::default(),
+            pending_code: AddressMap::default(),
             inner: StateInner {
                 database,
                 journal: Vec::new(),
                 logs: Vec::new(),
+                uncollected_logs: 0,
                 prewarm_set: PrewarmSet::new(),
             },
         }
@@ -186,6 +197,8 @@ pub struct StateInner<'a> {
     journal: Vec<JournalEntry>,
     /// Logs emitted by the current transaction.
     logs: Vec<Log>,
+    /// Logs observed by an inspector while receipt collection was disabled.
+    uncollected_logs: usize,
     /// Pre-warmed set: precompiles, coinbase, and the EIP-2930 access list.
     prewarm_set: PrewarmSet,
 }
@@ -238,10 +251,12 @@ impl<'a> State<'a> {
             accounts: AddressMap::default(),
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: StorageKeyMap::default(),
+            pending_code: AddressMap::default(),
             inner: StateInner {
                 database: CacheDB::new(initial),
                 journal: Vec::new(),
                 logs: Vec::new(),
+                uncollected_logs: 0,
                 prewarm_set: PrewarmSet::new(),
             },
         }
@@ -250,7 +265,11 @@ impl<'a> State<'a> {
     /// Returns a checkpoint for later rollback.
     #[inline]
     pub const fn checkpoint(&self) -> StateCheckpoint {
-        StateCheckpoint::new(self.inner.journal.len(), self.inner.logs.len())
+        StateCheckpoint {
+            journal_len: self.inner.journal.len(),
+            logs_len: self.inner.logs.len(),
+            uncollected_logs: self.inner.uncollected_logs,
+        }
     }
 
     /// Returns the initial database.
@@ -337,7 +356,7 @@ impl<'a> State<'a> {
     /// Once enabled, every committed transaction is folded into the builder at the current block
     /// access index. Bump the index once per transaction with [`Self::bump_bal_index`]. The BAL
     /// state lives in the accepted-overlay [`CacheDB`]'s
-    /// [`BalContext`](crate::evm::BalContext).
+    /// [`BalContext`].
     #[inline]
     pub fn enable_bal_builder(&mut self) {
         self.inner.database.bal_context.enable_bal_builder();
@@ -396,7 +415,9 @@ impl<'a> State<'a> {
 
     /// Returns the transaction logs mutably, without notifying the inspector.
     ///
-    /// This allows restoring state while retaining the current logs.
+    /// This allows restoring state while retaining the current logs. To also retain the logs that
+    /// an inspector observed while receipt log collection was disabled, carry
+    /// [`Self::observed_log_count`] over with [`Self::set_observed_log_count`].
     #[inline]
     pub const fn logs_mut(&mut self) -> &mut Vec<Log> {
         &mut self.inner.logs
@@ -501,6 +522,7 @@ impl<'a> State<'a> {
 
     /// Takes logs emitted by the current in-flight transaction.
     pub(crate) fn take_logs(&mut self) -> Vec<Log> {
+        self.uncollected_logs = 0;
         let logs = &mut self.inner.logs;
         if logs.capacity() > 4 && logs.len() <= logs.capacity() / 2 {
             // Moves the logs into a right-sized vector and keeps the buffer; `mem::take` would not.
@@ -512,6 +534,28 @@ impl<'a> State<'a> {
             logs.reserve_exact(taken.len());
         }
         taken
+    }
+
+    /// Number of surviving logs observed in this transaction, including inspector-only logs.
+    #[inline]
+    pub fn observed_log_count(&self) -> usize {
+        self.logs.len() + self.uncollected_logs
+    }
+
+    /// Sets the number of surviving logs observed in this transaction, including inspector-only
+    /// logs. The count does not drop below the retained logs.
+    ///
+    /// Call it after [`Self::logs_mut`] puts back the retained logs, for example to restore an
+    /// older state while keeping the logs emitted since.
+    #[inline]
+    pub fn set_observed_log_count(&mut self, count: usize) {
+        self.uncollected_logs = count.saturating_sub(self.logs.len());
+    }
+
+    /// Records the position of an inspected log without retaining its payload for the receipt.
+    #[inline]
+    pub(crate) fn count_uncollected_log(&mut self) {
+        self.uncollected_logs += 1;
     }
 
     /// Records a transaction log.
@@ -547,6 +591,16 @@ impl<'a> State<'a> {
         self.inner.prewarm_set.warm(address);
     }
 
+    /// Checks account warmth without loading the account or recording a BAL access.
+    #[inline]
+    pub(crate) fn is_account_warm(&self, address: &Address) -> bool {
+        self.inner.prewarm_set.is_warm(address)
+            || self
+                .accounts
+                .get(address)
+                .is_some_and(|account| account.flags.contains(AccountFlags::WARM))
+    }
+
     /// Marks an address and a set of storage slots as warm in the pre-warmed set. See
     /// [`PrewarmSet::warm_storage`].
     #[inline]
@@ -567,7 +621,7 @@ impl<'a> State<'a> {
             accounts,
             storage_pool,
             transient_storage,
-            inner: StateInner { prewarm_set, journal, logs, database: _ },
+            inner: StateInner { prewarm_set, journal, logs, uncollected_logs, database: _ },
             ..
         } = self;
         for account in accounts.values_mut() {
@@ -575,9 +629,77 @@ impl<'a> State<'a> {
         }
         clear_bounded(accounts);
         clear_bounded(transient_storage);
+        clear_bounded(&mut self.pending_code);
         prewarm_set.clear();
         journal.clear();
         logs.clear();
+        *uncollected_logs = 0;
+    }
+
+    /// Discards transient storage at a top-level frame boundary without finalizing the transaction.
+    pub fn clear_transient_storage(&mut self) {
+        self.transient_storage.clear();
+    }
+
+    /// Replaces an account's pending delegation with normal call-frame rollback semantics.
+    pub(crate) fn record_pending_code(&mut self, address: Address, code: PendingCode) {
+        let previous = self.pending_code.insert(address, code);
+        self.inner.push_journal(|| JournalEntry::PendingCode { address, previous });
+    }
+
+    /// Writes one pending delegation, preserving outer rollback.
+    pub(crate) fn commit_pending_code(&mut self, address: &Address) -> DbResult<()> {
+        if let Some(code) = self.pending_code.remove(address) {
+            self.inner.push_journal(|| JournalEntry::PendingCode {
+                address: *address,
+                previous: Some(code.clone()),
+            });
+            let mut account = self.account(address)?;
+            if account.code_hash() != code.hash {
+                account.set_code(code.hash, code.code);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes pending delegations after a successful outermost frame.
+    pub(crate) fn commit_pending_codes(&mut self) -> DbResult<()> {
+        let addresses: Vec<_> = self.pending_code.keys().copied().collect();
+        for address in addresses {
+            self.commit_pending_code(&address)?;
+        }
+        Ok(())
+    }
+
+    /// Captures runtime warmth independently of persistent state and BAL read evidence.
+    pub(crate) fn frame_warmth_snapshot(&self) -> Vec<(Address, Vec<Word>)> {
+        self.accounts
+            .iter()
+            .filter(|(_, account)| account.flags.contains(AccountFlags::WARM))
+            .map(|(address, account)| {
+                let slots = account
+                    .storage
+                    .slots
+                    .iter()
+                    .filter_map(|(key, slot)| slot.is_warm.then_some(*key))
+                    .collect();
+                (*address, slots)
+            })
+            .collect()
+    }
+
+    /// Reinstates accesses that were warm before an atomic group was checkpointed.
+    pub(crate) fn restore_frame_warmth(&mut self, snapshot: &[(Address, Vec<Word>)]) {
+        for (address, keys) in snapshot {
+            if let Some(account) = self.accounts.get_mut(address) {
+                account.flags.insert(AccountFlags::WARM);
+                for key in keys {
+                    if let Some(slot) = account.storage.slots.get_mut(key) {
+                        slot.is_warm = true;
+                    }
+                }
+            }
+        }
     }
 
     /// Loads an account without skipping cold accesses.
@@ -905,6 +1027,7 @@ impl<'a> State<'a> {
         // Restoring an older snapshot can leave active cursors past the current lengths. Preserve
         // shorter prefixes and revert only entries beyond each cursor.
         self.logs.truncate(checkpoint.logs_len());
+        self.uncollected_logs = self.uncollected_logs.min(checkpoint.uncollected_logs);
         while self.journal.len() > checkpoint.journal_len() {
             let Some(entry) = self.journal.pop() else {
                 unreachable!("journal length is checked above")
@@ -938,6 +1061,13 @@ impl<'a> State<'a> {
                         self.transient_storage.remove(&StorageKey::new(address, key));
                     }
                 },
+                JournalEntry::PendingCode { address, previous } => {
+                    if let Some(previous) = previous {
+                        self.pending_code.insert(address, previous);
+                    } else {
+                        self.pending_code.remove(&address);
+                    }
+                }
                 JournalEntry::StorageWarmed { address, key } => {
                     self.set_storage_warm(&address, key, false);
                 }
@@ -1662,6 +1792,22 @@ mod tests {
             assert_eq!(state.tload(&Address::ZERO, &Word::ZERO), Word::ZERO);
             assert!(state.logs().is_empty());
         }
+
+        // A restore that keeps the logs emitted since also keeps the logs that an inspector
+        // counted without collecting them. Active checkpoints still bound that count.
+        let mut state = State::new(EmptyDB::default());
+        let parent = state.checkpoint();
+        state.count_uncollected_log();
+        let snapshot = state.snapshot();
+        state.count_uncollected_log();
+        let count = state.observed_log_count();
+        let logs = mem::take(state.logs_mut());
+        state = snapshot.into_state(EmptyDB::default());
+        *state.logs_mut() = logs;
+        state.set_observed_log_count(count);
+        assert_eq!(state.observed_log_count(), 2);
+        state.rollback(parent, EvmFeatures::empty());
+        assert_eq!(state.observed_log_count(), 0);
     }
 
     #[test]

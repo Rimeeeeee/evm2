@@ -253,6 +253,18 @@ evm_features! {
     ///
     /// Default: on since Amsterdam
     EIP2780,
+    /// Frame transactions and introspection.
+    ///
+    /// Default: on since Bogota
+    EIP8141,
+    /// Simulation-only allowance for omitted proofs targeting the three protocol verifiers.
+    ///
+    /// Default: off
+    FRAME_PROOF_PLACEHOLDERS,
+    /// Applies [EIP-7851](https://eips.ethereum.org/EIPS/eip-7851) self-delegation.
+    EIP7851,
+    /// Applies [EIP-8151](https://eips.ethereum.org/EIPS/eip-8151) recovery restrictions.
+    EIP8151,
 }
 
 #[cfg(test)]

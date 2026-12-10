@@ -1,8 +1,8 @@
 //! Revert journal and checkpoint types.
 
 use super::{AccountFlags, AccountInfo};
-use crate::interpreter::Word;
-use alloy_primitives::Address;
+use crate::{bytecode::Bytecode, interpreter::Word};
+use alloy_primitives::{Address, B256};
 
 /// State checkpoint for reverting state changes.
 #[allow(missing_copy_implementations)]
@@ -12,13 +12,19 @@ pub struct StateCheckpoint {
     pub(crate) journal_len: usize,
     /// Emitted log count at the checkpoint.
     pub(crate) logs_len: usize,
+    /// Inspector-only logs, counted separately from the retained receipt logs. `usize::MAX` if
+    /// the checkpoint did not record them.
+    pub(crate) uncollected_logs: usize,
 }
 
 impl StateCheckpoint {
     /// Creates a checkpoint from journal and log cursors.
+    ///
+    /// The checkpoint does not record the logs that an inspector observed while receipt log
+    /// collection was disabled, so a rollback to it keeps their count.
     #[inline]
     pub const fn new(journal_len: usize, logs_len: usize) -> Self {
-        Self { journal_len, logs_len }
+        Self { journal_len, logs_len, uncollected_logs: usize::MAX }
     }
 
     /// Returns the revert-journal cursor captured by this checkpoint.
@@ -67,6 +73,13 @@ pub enum JournalEntry {
         /// Previous transient storage value.
         previous: Option<Word>,
     },
+    /// Pending delegation changed, including a deferred write at a frame boundary.
+    PendingCode {
+        /// Account updating its delegation.
+        address: Address,
+        /// Pending delegation before this change.
+        previous: Option<PendingCode>,
+    },
     /// Storage slot was warmed by EIP-2929 access tracking.
     StorageWarmed {
         /// Account address.
@@ -74,6 +87,15 @@ pub enum JournalEntry {
         /// Storage key.
         key: Word,
     },
+}
+
+/// Delegation designator retained until its deferred write.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCode {
+    /// Hash of the pending delegation designator.
+    pub hash: B256,
+    /// Bytecode of the pending delegation designator.
+    pub code: Bytecode,
 }
 
 #[cfg(test)]
@@ -125,8 +147,19 @@ mod tests {
                 )
             ]
         );
-        state.rollback(checkpoint, Version::base(SpecId::FRONTIER).features);
+        let features = Version::base(SpecId::FRONTIER).features;
+        state.rollback(checkpoint, features);
         assert_eq!(state.logs(), &[kept]);
+
+        // Inspector-only logs follow the same checkpoints. A checkpoint built from the public
+        // cursors cannot know their count, so a rollback to it keeps them.
+        state.count_uncollected_log();
+        let checkpoint = state.checkpoint();
+        state.count_uncollected_log();
+        state.rollback(checkpoint, features);
+        assert_eq!(state.observed_log_count(), 2);
+        state.rollback(StateCheckpoint::new(state.journal().len(), state.logs().len()), features);
+        assert_eq!(state.observed_log_count(), 2);
     }
 
     #[rstest::rstest]

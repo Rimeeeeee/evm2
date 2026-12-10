@@ -100,7 +100,8 @@ impl<'a> AccountChanges<'a> {
                 current: self.current,
                 created: self.created,
                 selfdestructed: self.selfdestructed,
-            })
+            })?;
+            Ok(())
         } else {
             sink.account_read(address, self.current)
         }

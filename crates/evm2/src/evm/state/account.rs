@@ -175,6 +175,8 @@ bitflags! {
         /// The present overlay account's creation discarded its old storage, so unloaded slots
         /// read as zero.
         const DISCARDS_STORAGE = 1 << 5;
+        /// The present overlay account's code has been modified.
+        const CODE_CHANGED = 1 << 6;
     }
 }
 
@@ -216,7 +218,7 @@ impl Account {
     /// Marks the account as created during the transaction.
     #[inline]
     pub(crate) const fn mark_created(&mut self) {
-        self.flags = self.flags.union(AccountFlags::CREATED);
+        self.flags = self.flags.union(AccountFlags::CREATED.union(AccountFlags::CODE_CHANGED));
     }
 
     /// Marks the account as created and discards its old storage.
@@ -625,6 +627,7 @@ impl<'a, 'db> AccountHandle<'a, 'db> {
         let account = self.present_mut();
         account.code_hash = code_hash;
         account.code = Some(code);
+        self.tracked.flags.insert(AccountFlags::CODE_CHANGED);
     }
 
     /// Sets the account code, computing its hash, touching the account and recording a revert

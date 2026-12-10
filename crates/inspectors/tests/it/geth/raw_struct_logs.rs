@@ -287,7 +287,7 @@ fn raw_struct_logs_match_typed_struct_logs_with_state_gas() {
     let tx = TxEnv { gas_limit: 16_000_000, ..call_contract() };
     let trace = assert_modes_match(&db_with(code), SpecId::AMSTERDAM, &tx, true);
     assert_eq!(trace["failed"], false);
-    for field in ["executionGasUsed", "stateGasUsed", "gasRefund"] {
+    for field in ["regularGasUsed", "stateGasUsed", "gasRefund"] {
         assert!(trace.get(field).is_some(), "{field}");
     }
 

@@ -474,6 +474,7 @@ pub unsafe fn __revmc_builtin_sstore<T: EvmTypesHost>(
         let state_gas = ecx.gas_params().sstore_state_gas(&state_load);
         ecx.gas.spend_state(state_gas)?;
         let refill = ecx.gas_params().sstore_state_gas_refill(&state_load);
+        let refill = ecx.host().frame_sstore_gas(*target, index, state_gas, refill);
         ecx.gas.refill_reservoir(refill);
     }
 
@@ -982,17 +983,27 @@ fn do_return_range<T: EvmTypesHost>(
     len: usize,
     result: InstrStop,
 ) -> BuiltinResult {
-    let output = if len != 0 {
-        let Some(end) = offset.checked_add(len) else {
-            return Err(InstrStop::MemoryOOG.into());
-        };
-        ensure_memory(ecx, offset, len)?;
-        offset as u32..end as u32
-    } else {
-        0..0
-    };
+    let output = output_memory_range(ecx, offset, len)?;
     ecx.interpreter_mut().set_output(output);
     Err(result.into())
+}
+
+#[inline]
+pub unsafe fn __revmc_builtin_setselfdelegate<T: EvmTypesHost>(
+    ecx: &mut EvmContext<'_, '_, '_, T>,
+    delegate: &mut EvmWord,
+) -> BuiltinResult {
+    require_non_staticcall(ecx)?;
+    ecx.gas.spend(ecx.gas_params().get(GasId::SetSelfDelegate))?;
+    let authority = ecx.message().destination;
+    let address = delegate.to_address();
+    let interpreter = ecx.interpreter_mut();
+    let changed = interpreter
+        .host()
+        .set_self_delegate(&authority, &address)
+        .map_err(|error| interpreter.fail(error))?;
+    *delegate = EvmWord::from(Word::from(changed));
+    Ok(())
 }
 
 #[inline]
@@ -1116,8 +1127,18 @@ mod abi {
         __revmc_builtin_do_return(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2], result: InstrStop) -> BuiltinResult;
         __revmc_builtin_do_return_cc(ecx: &mut EvmContext<'_, '_, '_, T>, offset: u64, len: u64, result: InstrStop) -> BuiltinResult;
         __revmc_builtin_selfdestruct(ecx: &mut EvmContext<'_, '_, '_, T>, target: &mut EvmWord) -> BuiltinResult;
+        __revmc_builtin_setselfdelegate(ecx: &mut EvmContext<'_, '_, '_, T>, source: &mut EvmWord) -> BuiltinResult;
+        __revmc_builtin_approve(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 3]) -> BuiltinResult;
+        __revmc_builtin_txparam(ecx: &mut EvmContext<'_, '_, '_, T>, param: &mut EvmWord) -> BuiltinResult;
+        __revmc_builtin_framedataload(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
+        __revmc_builtin_frameparam(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
+        __revmc_builtin_hasclaim(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 3]) -> BuiltinResult;
+        __revmc_builtin_framedatacopy(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 4]) -> BuiltinResult;
     }
 }
+
+mod frame;
+pub use frame::*;
 
 #[cfg(test)]
 mod tests {

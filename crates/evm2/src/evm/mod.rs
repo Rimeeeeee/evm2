@@ -151,8 +151,9 @@ pub mod registry;
 mod system;
 pub use system::{
     BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_REQUEST_ADDRESS, BUILDER_EXIT_REQUEST_ADDRESS,
-    CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS, SYSTEM_ADDRESS, SYSTEM_CALL_GAS_LIMIT,
-    SYSTEM_MAX_SSTORES_PER_CALL, SystemTx, WITHDRAWAL_REQUEST_ADDRESS,
+    BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, CONSOLIDATION_REQUEST_ADDRESS,
+    HISTORY_STORAGE_ADDRESS, SYSTEM_ADDRESS, SYSTEM_CALL_GAS_LIMIT, SYSTEM_MAX_SSTORES_PER_CALL,
+    SystemTx, VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, WITHDRAWAL_REQUEST_ADDRESS,
 };
 
 mod any;
@@ -172,16 +173,18 @@ pub use db::{
 };
 
 mod tx;
-pub use tx::{ExecutedTx, TxResult, TxResultExt, TxResultWithState};
+pub use tx::{ExecutedTx, FrameTransactionResult, TxResult, TxResultExt, TxResultWithState};
+
+pub(crate) mod frame;
 
 mod state;
 #[cfg(feature = "account-ext")]
 pub use state::AccountExtension;
 pub use state::{
     AccountChangeRef, AccountChanges, AccountFlags, AccountHandle, AccountInfo,
-    BlockStateAccumulator, JournalEntry, NoopChangeSink, PendingState, State, StateChangeSink,
-    StateChangeSource, StateCheckpoint, StateInner, StateSnapshot, StorageChange, StorageHandle,
-    StorageOverlay, StorageSlot, StorageSlotHandle, Tee, Tracked, TxStateChanges,
+    BlockStateAccumulator, JournalEntry, NoopChangeSink, PendingCode, PendingState, State,
+    StateChangeSink, StateChangeSource, StateCheckpoint, StateInner, StateSnapshot, StorageChange,
+    StorageHandle, StorageOverlay, StorageSlot, StorageSlotHandle, Tee, Tracked, TxStateChanges,
 };
 
 pub(crate) mod prewarm_set;
@@ -276,6 +279,7 @@ pub struct Evm<'a, T: EvmTypesHost> {
     #[cfg(feature = "async")]
     #[derive_where(skip)]
     send_types: Option<ErasedTypeIds>,
+    pub(crate) frame_tx: Option<frame::FrameTransactionRuntime>,
 }
 
 impl<'a, T: EvmTypes> Evm<'a, T> {
@@ -403,6 +407,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             async_stack: r#async::FiberStack::default(),
             #[cfg(feature = "async")]
             send_types: None,
+            frame_tx: None,
         }
     }
 
@@ -489,6 +494,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         ExecutionGuard {
             evm: self,
             was_running,
+            discard_on_drop: false,
             was_hook_running,
             refund_on_exit: None,
             frame_on_exit: None,
@@ -888,18 +894,6 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         self.frame_checkpoint.as_ref()
     }
 
-    /// Returns the mutable EVM state.
-    #[inline]
-    pub const fn state(&self) -> &State<'a> {
-        &self.state
-    }
-
-    /// Returns the mutable EVM state.
-    #[inline]
-    pub const fn state_mut(&mut self) -> &mut State<'a> {
-        &mut self.state
-    }
-
     /// Returns logs emitted by the current in-flight transaction.
     #[inline]
     pub fn logs(&self) -> &[Log] {
@@ -1034,7 +1028,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     /// Precompiles and handlers that emit logs should check this before building them.
     #[inline]
     pub const fn logs_observed(&self) -> bool {
-        self.feature(EvmFeatures::LOG_COLLECTION) || self.inspector.is_some()
+        self.feature(EvmFeatures::LOG_COLLECTION)
+            || self.inspector.is_some()
+            || self.frame_tx.is_some()
     }
 
     /// Returns the transaction-wide refund counter, given the refund counter of the running
@@ -1062,8 +1058,10 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     #[inline]
     pub fn log(&mut self, log: Log) {
         self.inspect_log(&log);
-        if self.feature(EvmFeatures::LOG_COLLECTION) {
+        if self.feature(EvmFeatures::LOG_COLLECTION) || self.frame_tx.is_some() {
             self.state.log(log);
+        } else if self.inspector.is_some() {
+            self.state.count_uncollected_log();
         }
     }
 
@@ -1072,11 +1070,12 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         &mut self,
         mut result: TxResult<T>,
     ) -> HandlerResult<ExecutedTx<'_, 'a, T>> {
-        if let Err(error) = self.state.finalize_transaction(self.execution_config.version()) {
-            self.state.clear_transaction_state();
-            return Err(error.into());
-        }
-        result.logs = self.state.take_logs();
+        let mut guard = self.enter_execution();
+        guard.discard_on_drop = true;
+        guard.evm.state.finalize_transaction(guard.evm.execution_config.version())?;
+        result.logs = guard.evm.state.take_logs();
+        guard.discard_on_drop = false;
+        drop(guard);
         Ok(ExecutedTx::from_result(self, result, true))
     }
 
@@ -1216,6 +1215,32 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         runner
     }
 
+    /// Returns the selector-specific runtime specification ID.
+    #[inline]
+    pub const fn config_spec_id(&self) -> T::SpecId {
+        self.spec_id
+    }
+}
+
+impl<'a, T: EvmTypesHost> Evm<'a, T> {
+    /// Returns the active base specification ID.
+    #[inline]
+    pub fn spec_id(&self) -> SpecId {
+        self.spec_id.into()
+    }
+
+    /// Returns the mutable EVM state.
+    #[inline]
+    pub const fn state(&self) -> &State<'a> {
+        &self.state
+    }
+
+    /// Returns the mutable EVM state.
+    #[inline]
+    pub const fn state_mut(&mut self) -> &mut State<'a> {
+        &mut self.state
+    }
+
     /// Returns the active EVM version.
     #[inline]
     pub const fn version(&self) -> &crate::Version {
@@ -1245,18 +1270,6 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     #[inline]
     pub const fn feature(&self, feature: EvmFeatures) -> bool {
         self.features.contains(feature)
-    }
-
-    /// Returns the active base specification ID.
-    #[inline]
-    pub fn spec_id(&self) -> SpecId {
-        self.spec_id.into()
-    }
-
-    /// Returns the selector-specific runtime specification ID.
-    #[inline]
-    pub const fn config_spec_id(&self) -> T::SpecId {
-        self.spec_id
     }
 }
 
@@ -1354,6 +1367,7 @@ fn moved_borrowed_inspector() -> ! {
 struct ExecutionGuard<'guard, 'evm, T: EvmTypesHost> {
     evm: &'guard mut Evm<'evm, T>,
     was_running: bool,
+    discard_on_drop: bool,
     /// Restored also when a hook unwinds.
     was_hook_running: bool,
     /// The value of the enclosing refund counter to restore when the guard ends, also by
@@ -1374,6 +1388,25 @@ impl<'guard, 'evm, T: EvmTypesHost> Drop for ExecutionGuard<'guard, 'evm, T> {
         if let Some(frame) = self.frame_on_exit {
             self.evm.current_frame = frame;
         }
+        if !self.was_running {
+            self.evm.current_frame = None;
+            if self.discard_on_drop || self.evm.frame_tx.is_some() {
+                self.evm.frame_tx = None;
+                self.evm.state.clear_transaction_state();
+            }
+        }
+    }
+}
+
+/// Restores the enclosing interpreter before the active interpreter can be dropped on unwind.
+struct CurrentFrameGuard<'guard, 'evm, T: EvmTypesHost> {
+    evm: &'guard mut Evm<'evm, T>,
+    previous: Option<NonNull<Interpreter<'static, 'static, T>>>,
+}
+
+impl<T: EvmTypesHost> Drop for CurrentFrameGuard<'_, '_, T> {
+    fn drop(&mut self) {
+        self.evm.current_frame = self.previous;
     }
 }
 
@@ -1428,7 +1461,15 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
     /// Panics if called while the EVM is executing, such as from a transaction handler, an
     /// inspector, or a precompile.
     pub fn transact(&mut self, tx: &Recovered<T::Tx>) -> HandlerResult<ExecutedTx<'_, 'a, T>> {
-        let result = self.execute_tx(tx)?;
+        self.transact_with_frame_gas(tx, None)
+    }
+
+    pub(crate) fn transact_with_frame_gas(
+        &mut self,
+        tx: &Recovered<T::Tx>,
+        frame_gas: Option<crate::ethereum::eip8141::FrameGasReservation<'_>>,
+    ) -> HandlerResult<ExecutedTx<'_, 'a, T>> {
+        let result = self.execute_tx(tx, frame_gas)?;
         self.finish_executed_tx(result)
     }
 
@@ -1448,14 +1489,18 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
     ) -> HandlerResult<ExecutedTx<'_, 'a, T>> {
         self.assert_inspector_mutable();
         let mut scope = ScopedInspector::install(self, inspector);
-        let result = scope.evm.execute_tx(tx);
+        let result = scope.evm.execute_tx(tx, None);
         scope.completed = true;
         drop(scope);
         self.finish_executed_tx(result?)
     }
 
     #[inline]
-    fn execute_tx(&mut self, tx: &Recovered<T::Tx>) -> HandlerResult<TxResult<T>> {
+    fn execute_tx(
+        &mut self,
+        tx: &Recovered<T::Tx>,
+        frame_gas: Option<crate::ethereum::eip8141::FrameGasReservation<'_>>,
+    ) -> HandlerResult<TxResult<T>> {
         self.assert_dispatch_allowed();
         let handler = self.registry.try_get_by_type(tx.ty())?;
         // A panic that unwound out of an earlier frame can leave its pointer behind.
@@ -1463,10 +1508,18 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
         self.enclosing_refund = 0;
         let mut guard = self.enter_execution();
         guard.refund_on_exit = Some(0);
-        let result = handler.execute(tx.as_recovered_ref(), guard.evm);
+        guard.discard_on_drop = true;
+        let result = handler.execute_with_frame_gas(tx.as_recovered_ref(), guard.evm, frame_gas);
+        if result.is_ok()
+            && let Some(inspector) = &mut guard.evm.inspector
+        {
+            inspector.as_dyn_mut().logs_end(guard.evm.state.observed_log_count());
+        }
+        guard.discard_on_drop = false;
         drop(guard);
         if result.is_err() {
             self.state.clear_transaction_state();
+            self.frame_tx = None;
         }
         result
     }
@@ -1492,18 +1545,18 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
     /// responsibility.
     ///
     /// Uses the active validation rules; callers must configure any pool-specific relaxations.
+    /// For frame transactions this checks preparation only. Executable payment/approval
+    /// validation requires [`Self::validate_frame_prefix`].
     ///
     /// # Panics
     ///
     /// Panics if called while the EVM is executing, like [`Self::transact`].
     pub fn validate_tx(&mut self, tx: &Recovered<T::Tx>) -> HandlerResult<()> {
         self.assert_dispatch_allowed();
-        let result = self.registry.try_get_by_type(tx.ty()).and_then(|handler| {
-            let guard = self.enter_execution();
-            handler.validate(tx.as_recovered_ref(), guard.evm)
-        });
-        self.state.clear_transaction_state();
-        result
+        let handler = self.registry.try_get_by_type(tx.ty())?;
+        let mut guard = self.enter_execution();
+        guard.discard_on_drop = true;
+        handler.validate(tx.as_recovered_ref(), guard.evm)
     }
 
     /// Dispatches the transaction to the handler registered for its EIP-2718 type byte on an async
@@ -1619,13 +1672,52 @@ impl<'a, T: EvmTypes<Tx: Typed2718>> Evm<'a, T> {
 }
 
 impl<'a, T: EvmTypes> Evm<'a, T> {
+    fn execute_message_inner(
+        &mut self,
+        message: &mut Message<T>,
+        halted: Option<MessageResult<T>>,
+    ) -> Result<MessageResult<T>, ExecutionError> {
+        if self.current_frame.is_none() {
+            self.interpreter_pool.trim();
+        }
+        let mut checkpoint = self.state.checkpoint();
+        if let Some(rt) = &mut self.frame_tx {
+            rt.enter_scope();
+        }
+        let result = if self.inspector.is_some() {
+            self.execute_message_inspected(message, &mut checkpoint, halted)
+        } else if let Some(halted) = halted {
+            Ok(halted)
+        } else {
+            self.execute_message_impl(message, &mut checkpoint)
+        };
+        let success = result.as_ref().is_ok_and(|r| r.stop.is_success());
+        if let Some(rt) = &mut self.frame_tx {
+            rt.exit_scope(success);
+        }
+        if !success {
+            self.state.rollback(checkpoint, self.features);
+        } else if message.depth == self.initial_call_depth() {
+            self.state.commit_pending_codes()?;
+        }
+        result
+    }
+
+    /// The input of a call message may borrow the caller's memory (see
+    /// [`Interpreter::call_input`]), so this must not keep or clone out a borrowed input.
     #[inline]
     fn execute_message_impl(
         &mut self,
         message: &mut Message<T>,
+        rollback_checkpoint: &mut StateCheckpoint,
     ) -> Result<MessageResult<T>, ExecutionError> {
+        if let Some(result) = self.execute_default_frame(message)? {
+            return Ok(result);
+        }
         let mut result = match message.kind {
-            MessageKind::Create | MessageKind::Create2 => self.execute_create_message(message),
+            MessageKind::Create | MessageKind::Create2 => {
+                self.execute_create_message(message, rollback_checkpoint)
+            }
             MessageKind::Call
             | MessageKind::CallCode
             | MessageKind::DelegateCall
@@ -1649,13 +1741,14 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     fn execute_message_inspected<'frame>(
         &mut self,
         message: &'frame mut Message<T>,
+        rollback_checkpoint: &mut StateCheckpoint,
         halted: Option<MessageResult<T>>,
     ) -> Result<MessageResult<T>, ExecutionError> {
         let guard = self.enter_execution();
         let Some(inspector) = guard.evm.active_inspector() else {
             return match halted {
                 Some(result) => Ok(result),
-                None => guard.evm.execute_message_impl(message),
+                None => guard.evm.execute_message_impl(message, rollback_checkpoint),
             };
         };
         // SAFETY: The inspector is stored in `self`; the execution guard prevents inspector
@@ -1712,7 +1805,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         } else {
             inspected.map(Ok).unwrap_or_else(|| {
                 guard.evm.inspector_hook_running = false;
-                let result = guard.evm.execute_message_impl(message);
+                let result = guard.evm.execute_message_impl(message, rollback_checkpoint);
                 guard.evm.inspector_hook_running = true;
                 result
             })
@@ -1724,6 +1817,9 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             } else {
                 inspector.call_end(frame, message, result);
             }
+            // Hooks can replace a successful call with a revert or halt, or supply a result
+            // without dispatch. Settle the final outcome before its gas reaches the caller.
+            result.gas.settle_gas(result.stop);
         }
         guard.evm.inspector_hook_running = false;
 
@@ -1742,6 +1838,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     fn execute_create_message(
         &mut self,
         message: &mut Message<T>,
+        rollback_checkpoint: &mut StateCheckpoint,
     ) -> Result<MessageResult<T>, ExecutionError> {
         if let Err(error) = self.prepare_create_message(message) {
             return match error {
@@ -1752,6 +1849,10 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             };
         }
         let checkpoint = self.state.checkpoint();
+        // Failed creation preserves the creator's nonce bump, including when `create_end`
+        // changes a successful deployment into a failure. Reuse this same boundary for the
+        // final post-inspector rollback instead of reverting the earlier preparation phase.
+        *rollback_checkpoint = checkpoint.clone();
         if let Err(error) = self.create_message_account(message) {
             self.state.rollback(checkpoint, self.features);
             return match error {
@@ -1844,7 +1945,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         mut gas: Gas,
         mut output: Bytes,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        if stop.is_success() {
+        let output = if stop.is_success() {
             if let Err(stop) = self.validate_create_output(&mut gas, &mut output) {
                 self.state.rollback(checkpoint, self.features);
                 return Ok(MessageResultExt {
@@ -1865,9 +1966,12 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
                 self.state.rollback(checkpoint, self.features);
                 return Err(code.into());
             }
+
+            output
         } else {
             self.state.rollback(checkpoint, self.features);
-        }
+            output
+        };
 
         Ok(MessageResultExt {
             stop,
@@ -1945,6 +2049,15 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
             }
             self.log_eip7708_transfer(&message.caller, &message.destination, &message.value);
         }
+        if self.feature(EvmFeatures::EIP8141)
+            && alloy_eips::eip8141::is_protocol_verifier(message.call_target)
+        {
+            return Ok(Self::error_message_result(
+                InstrStop::PrecompileError,
+                message.gas_limit,
+                message.reservoir,
+            ));
+        }
         if self.contains_precompile(message) {
             return self.execute_call_precompile(checkpoint, message);
         }
@@ -1971,6 +2084,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     ) -> Result<MessageResult<T>, ExecutionError> {
         let mut gas =
             GasTracker::new_with_execution_gas_and_reservoir(message.gas_limit, message.reservoir);
+        gas.set_isolated_state(self.frame_tx.is_some());
         let execution = self.execute_precompile(message, &mut gas);
         let (stop, output) = match execution {
             Ok(_) | Err(PrecompileError::Revert(_)) if gas.remaining() > message.gas_limit => {
@@ -2076,44 +2190,53 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         interp_ref.set_frame(guard.evm.frames_entered);
         // The initialize hook can send messages, whose hooks must get this frame and not the
         // caller, whose memory the input slice points into.
-        let prev_frame = guard
+        let previous = guard
             .evm
             .current_frame
             .replace(NonNull::from(&mut *interp_ref).cast::<Interpreter<'static, 'static, T>>());
         // A hook can catch a panic of a message it sent, which must not leave this frame current.
-        guard.frame_on_exit = Some(prev_frame);
+        guard.frame_on_exit = Some(previous);
         // Messages sent from the initialize hook must see the refunds of every frame below them.
         if guard.evm.active_inspector().is_some() {
             let enclosing_refund = guard.evm.enclosing_refund;
             guard.refund_on_exit = Some(enclosing_refund);
-            if let Some(parent) = prev_frame {
+            if let Some(parent) = previous {
                 // SAFETY: The parent frame is suspended on this call stack while this frame runs.
                 guard.evm.enclosing_refund =
                     enclosing_refund.saturating_add(unsafe { parent.as_ref() }.gas().refunded());
             }
         }
-        guard.evm.inspect_initialize_interp(interp_ref);
-        let inspector = guard.evm.active_inspector().map(|inspector| {
+        let frame_guard = CurrentFrameGuard { evm: guard.evm, previous };
+        frame_guard.evm.inspect_initialize_interp(interp_ref);
+        let inspector = frame_guard.evm.active_inspector().map(|inspector| {
             // SAFETY: The inspector is stored in `self` and remains alive for the duration of the
             // interpreter run.
             unsafe { trustme::decouple_lt_mut(inspector) }
         });
-        let runner = guard
+        let runner = frame_guard
             .evm
             .interpreter_runner
             .as_ref()
-            .filter(|_| guard.evm.runner_supported == Some(true))
+            .filter(|_| frame_guard.evm.runner_supported == Some(true))
             .cloned();
-        let stop = if let Some(inspector) = inspector {
-            interp_ref.run_inspect(guard.evm, inspector)
+        let needs_pure_inspector =
+            frame_guard.evm.frame_tx.as_ref().is_some_and(|runtime| runtime.is_proof())
+                && (inspector.is_some()
+                    || runner.is_none()
+                    || !frame::can_run_pure_uninspected(message.code.original_byte_slice()));
+        let stop = if needs_pure_inspector {
+            let mut pure = frame::PureInspector::new(inspector);
+            interp_ref.run_inspect(frame_guard.evm, &mut pure)
+        } else if let Some(inspector) = inspector {
+            interp_ref.run_inspect(frame_guard.evm, inspector)
         } else if let Some(runner) = runner
-            && let Some(stop) = runner.run(interp_ref, guard.evm)
+            && let Some(stop) = runner.run(interp_ref, frame_guard.evm)
         {
             interp_ref.finish_run(stop)
         } else {
-            interp_ref.run(guard.evm)
+            interp_ref.run(frame_guard.evm)
         };
-        guard.evm.current_frame = prev_frame;
+        drop(frame_guard);
         guard.evm.interpreter_pool.push(interp);
         stop
     }
@@ -2144,10 +2267,7 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         message: &mut Message<T>,
         result: MessageResult<T>,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        if self.inspector.is_some() {
-            return self.execute_message_inspected(message, Some(result));
-        }
-        Ok(result)
+        self.execute_message_inner(message, Some(result))
     }
 }
 
@@ -2216,6 +2336,15 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         load_code: bool,
         skip_cold_load: bool,
     ) -> Result<AccountLoad, HostError> {
+        // During a pure verifier, only STATICCALL can reach this hook. Check its target
+        // before any account read, also when the caller runs in compiled code.
+        if self.current_frame.is_some()
+            && self.frame_tx.as_ref().is_some_and(|runtime| runtime.is_proof())
+            && (!self.precompiles().contains(address)
+                || (*address == Address::with_last_byte(1) && self.feature(EvmFeatures::EIP8151)))
+        {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
         // A warm read that needs no database read records nothing, so it skips the journaled
         // handle.
         if let Some(account) = self.state.warm_account(address)
@@ -2328,19 +2457,64 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         &mut self,
         message: &mut Message<T>,
     ) -> Result<MessageResult<T>, ExecutionError> {
-        if self.current_frame.is_none() {
-            self.interpreter_pool.trim();
-        }
-        let checkpoint = self.state.checkpoint();
-        let result = if self.inspector.is_some() {
-            self.execute_message_inspected(message, None)
+        self.execute_message_inner(message, None)
+    }
+
+    fn frame_transaction_active(&self) -> bool {
+        self.frame_tx.is_some()
+    }
+
+    fn frame_tx_param(&self, param: Word, state_left: u64) -> Option<Word> {
+        self.frame_tx.as_ref()?.tx_param(param, state_left)
+    }
+
+    fn frame_data(&self, index: Word) -> Option<Bytes> {
+        self.frame_tx.as_ref()?.data(index)
+    }
+
+    fn frame_param(&self, index: Word, param: Word) -> Option<Word> {
+        self.frame_tx.as_ref()?.param(index, param)
+    }
+
+    fn frame_has_claim(&self, verifier: Word, key: Word, msg: Word) -> Option<Word> {
+        Some(self.frame_tx.as_ref()?.has_claim(verifier, key, msg))
+    }
+
+    fn approve_frame(
+        &mut self,
+        address: Address,
+        scope: Word,
+        state_left: u64,
+    ) -> Result<u64, HostError> {
+        self.apply_frame_approval(address, scope, state_left)
+    }
+
+    fn frame_sstore_gas(&mut self, address: Address, key: Word, charge: u64, refill: u64) -> u64 {
+        if let Some(rt) = &mut self.frame_tx {
+            rt.sstore_gas(address, key, charge, refill)
         } else {
-            self.execute_message_impl(message)
-        };
-        if result.is_err() {
-            self.state.rollback(checkpoint, self.features);
+            refill
         }
-        result
+    }
+
+    fn set_self_delegate(
+        &mut self,
+        authority: &Address,
+        delegate: &Address,
+    ) -> Result<bool, HostError> {
+        if !self.feature(EvmFeatures::EIP7851) {
+            return Err(InstrStop::OpcodeNotFound.into());
+        }
+        if !self.state.account(authority)?.load_code()?.is_eip7702() {
+            return Err(InstrStop::SelfDelegateWithoutDelegation.into());
+        }
+        if delegate.is_zero() {
+            return Ok(false);
+        }
+        let code = Bytecode::new_eip7851(*delegate);
+        self.state
+            .record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code });
+        Ok(true)
     }
 
     fn selfdestruct(
@@ -2540,6 +2714,14 @@ fn eip7708_transfer_log(from: &Address, to: &Address, value: &Word) -> Option<Lo
     ))
 }
 
+impl<T: EvmTypesHost> Evm<'_, T> {
+    pub(crate) fn inspect_ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        if let Some(inspector) = self.inspector.as_mut() {
+            inspector.as_dyn_mut().ecrecover(address, digest, permitted);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2558,9 +2740,10 @@ mod tests {
         utils::address_to_word,
     };
     use alloc::{borrow::Cow, string::ToString, sync::Arc, vec, vec::Vec};
-    use alloy_consensus::{TxLegacy, transaction::Recovered};
+    use alloy_consensus::{TxEip8141, TxLegacy, transaction::Recovered};
     use alloy_eip7928::{BlockAccessList, StorageChange};
-    use alloy_primitives::{Address, Bytes, Log, LogData, TxKind, U256};
+    use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode};
+    use alloy_primitives::{Address, Bytes, Log, LogData, TxKind, U256, keccak256};
     use core::{
         error::Error,
         fmt,
@@ -5334,6 +5517,192 @@ mod tests {
         );
 
         let _ = evm.transact(&test_tx(0));
+    }
+
+    struct CreateRollbackInspector {
+        before: Option<InstrStop>,
+        after: Option<InstrStop>,
+    }
+
+    impl Inspector<BaseEvmTypes> for CreateRollbackInspector {
+        fn create(
+            &mut self,
+            _interp: &mut Interpreter<'_, '_, BaseEvmTypes>,
+            message: &mut Message,
+        ) -> Option<MessageResult> {
+            self.before.map(|stop| MessageResultExt {
+                stop,
+                gas: GasTracker::new_with_execution_gas_and_reservoir(
+                    message.gas_limit,
+                    message.reservoir,
+                ),
+                ..Default::default()
+            })
+        }
+
+        fn create_end(
+            &mut self,
+            _interp: &mut Interpreter<'_, '_, BaseEvmTypes>,
+            _message: &Message,
+            result: &mut MessageResult,
+        ) {
+            if let Some(stop) = self.after {
+                result.stop = stop;
+            }
+        }
+    }
+
+    #[test]
+    fn failed_nested_creates_preserve_creator_nonce_and_revert_deployment_effects() {
+        let sender = Address::with_last_byte(0xa0);
+        let creator = Address::with_last_byte(0xb0);
+        for frame_tx in [false, true] {
+            for create2 in [false, true] {
+                for (init_stop, before, after) in [
+                    (op::REVERT, None, None),
+                    (op::INVALID, None, None),
+                    (op::RETURN, None, Some(InstrStop::Revert)),
+                    (op::RETURN, None, Some(InstrStop::OutOfGas)),
+                    (op::RETURN, Some(InstrStop::Revert), None),
+                    (op::RETURN, Some(InstrStop::InvalidFEOpcode), None),
+                ] {
+                    for inspected in [false, true] {
+                        if !inspected && (before.is_some() || after.is_some()) {
+                            continue;
+                        }
+                        let label = alloc::format!(
+                            "frame={frame_tx}, create2={create2}, init={init_stop}, before={before:?}, after={after:?}, inspected={inspected}"
+                        );
+                        let initcode = [
+                            op::PUSH1,
+                            1,
+                            op::PUSH0,
+                            op::SSTORE,
+                            op::PUSH0,
+                            op::PUSH0,
+                            op::LOG0,
+                            op::PUSH0,
+                            op::PUSH0,
+                            init_stop,
+                        ];
+                        let created = if create2 {
+                            creator.create2(U256::ONE.to_be_bytes::<32>(), keccak256(initcode))
+                        } else {
+                            creator.create(1)
+                        };
+                        let mut code = vec![op::PUSH32];
+                        code.extend_from_slice(&initcode);
+                        code.resize(33, 0);
+                        code.extend_from_slice(&[op::PUSH0, op::MSTORE]);
+                        if create2 {
+                            code.extend_from_slice(&[op::PUSH1, 1]);
+                        }
+                        code.extend_from_slice(&[
+                            op::PUSH1,
+                            initcode.len() as u8,
+                            op::PUSH0,
+                            op::PUSH1,
+                            1,
+                            if create2 { op::CREATE2 } else { op::CREATE },
+                            op::POP,
+                            op::STOP,
+                        ]);
+                        let mut database = InMemoryDB::default();
+                        database.insert_account_info(
+                            &sender,
+                            AccountInfo::default()
+                                .with_balance(U256::from(1_000_000_000))
+                                .with_code(Bytecode::new_legacy(if frame_tx {
+                                    Bytes::from_static(&[
+                                        op::PUSH1,
+                                        3,
+                                        op::PUSH0,
+                                        op::PUSH0,
+                                        op::APPROVE,
+                                    ])
+                                } else {
+                                    Bytes::new()
+                                })),
+                        );
+                        database.insert_account_info(
+                            &creator,
+                            AccountInfo::default()
+                                .with_nonce(1)
+                                .with_balance(U256::from(1_000_000))
+                                .with_code(Bytecode::new_legacy(code.into())),
+                        );
+                        let spec = if frame_tx { SpecId::BOGOTA } else { SpecId::AMSTERDAM };
+                        let mut evm = Evm::<BaseEvmTypes>::new(
+                            spec,
+                            BlockEnvExt::default(),
+                            ethereum_tx_registry(spec),
+                            database,
+                            Precompiles::base(spec),
+                        );
+                        if inspected {
+                            evm.set_inspector(CreateRollbackInspector { before, after });
+                        }
+                        let envelope = if frame_tx {
+                            TxEnvelope::Eip8141(TxEip8141 {
+                                chain_id: 1,
+                                sender,
+                                nonce_keys: Some(vec![]),
+                                frames: [
+                                    (FrameMode::Verify, sender, 3),
+                                    (FrameMode::Sender, creator, 0),
+                                ]
+                                .into_iter()
+                                .map(|(mode, target, flags)| Frame {
+                                    mode,
+                                    target: target.into(),
+                                    flags,
+                                    limits: FrameLimits { execution: 500_000, state: 1_000_000 },
+                                    ..Default::default()
+                                })
+                                .collect(),
+                                ..Default::default()
+                            })
+                        } else {
+                            TxEnvelope::Legacy(TxLegacy {
+                                gas_limit: 1_000_000,
+                                to: TxKind::Call(creator),
+                                ..Default::default()
+                            })
+                        };
+                        let result = evm
+                            .transact(&Recovered::new_unchecked(envelope, sender))
+                            .unwrap_or_else(|error| panic!("{label}: {error:?}"))
+                            .commit();
+                        assert!(result.status, "{label}");
+                        assert!(result.logs.is_empty(), "{label}");
+                        assert_eq!(
+                            evm.state.account(&creator).unwrap().nonce(),
+                            if before.is_some() { 1 } else { 2 },
+                            "{label}"
+                        );
+                        assert_eq!(
+                            evm.state.account(&creator).unwrap().balance(),
+                            U256::from(1_000_000),
+                            "{label}"
+                        );
+                        assert!(
+                            evm.state.account_info_untracked(&created).unwrap().is_none(),
+                            "{label}"
+                        );
+                        assert_eq!(
+                            evm.state
+                                .storage(&created)
+                                .unwrap()
+                                .into_slot(U256::ZERO)
+                                .unwrap()
+                                .current(),
+                            U256::ZERO,
+                            "{label}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

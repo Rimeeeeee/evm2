@@ -13,7 +13,7 @@ use alloy_primitives::{
 };
 use evm2::{
     SpecId,
-    interpreter::{InstrStop, op},
+    interpreter::{InstrStop, MessageKind, op},
 };
 use evm2_jit_builtins::gas;
 
@@ -398,6 +398,28 @@ tests! {
             bytecode: &[op::PUSH0, op::PUSH0, op::EXCHANGE, 0x8E],
             spec_id: SpecId::AMSTERDAM,
             expected_return: InstrStop::StackUnderflow,
+        }),
+        setselfdelegate_not_activated(@raw {
+            bytecode: &[op::PUSH0, op::SETSELFDELEGATE],
+            spec_id: SpecId::AMSTERDAM,
+            expected_return: InstrStop::NotActivated,
+            expected_stack: STACK_WHAT_INTERPRETER_SAYS,
+            expected_gas: GAS_WHAT_INTERPRETER_SAYS,
+        }),
+        setselfdelegate_requires_delegation(@raw {
+            bytecode: &[op::PUSH0, op::SETSELFDELEGATE],
+            spec_id: SpecId::BOGOTA,
+            expected_return: InstrStop::SelfDelegateWithoutDelegation,
+            expected_stack: STACK_WHAT_INTERPRETER_SAYS,
+            expected_gas: GAS_WHAT_INTERPRETER_SAYS,
+        }),
+        setselfdelegate_static(@raw {
+            bytecode: &[op::PUSH0, op::SETSELFDELEGATE],
+            spec_id: SpecId::BOGOTA,
+            is_static: true,
+            expected_return: InstrStop::StateChangeDuringStaticCall,
+            expected_stack: STACK_WHAT_INTERPRETER_SAYS,
+            expected_gas: GAS_WHAT_INTERPRETER_SAYS,
         }),
         swap16_dup10_selfdestruct_underflow(@raw {
             bytecode: &[op::SWAP16, op::DUP10, op::SELFDESTRUCT],

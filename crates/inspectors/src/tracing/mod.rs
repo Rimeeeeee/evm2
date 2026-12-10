@@ -10,12 +10,15 @@ use crate::{
         utils::step_cost,
     },
 };
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloy_consensus::TxEip8141;
+use alloy_eips::eip8141::{ENTRY_POINT, Frame, FrameMode, FrameReceipt, FrameStatus};
 use alloy_primitives::{Address, B256, Bytes, Log, U256};
 use alloy_rpc_types_trace::{geth::FlatCallConfig, parity::StorageDelta};
 use core::{mem, ops::Range};
 use evm2::{
     EvmFeatures, EvmTypes, Inspector, InspectorConfig, OpcodeSet, SpecId,
+    ethereum::eip8141::FrameGas,
     evm::PrewarmSet,
     interpreter::{
         InstrStop, Interpreter, Message, MessageKind, MessageResult, MessageResultExt,
@@ -55,7 +58,7 @@ mod opcount;
 pub use opcount::OpcodeCountInspector;
 
 pub mod types;
-use types::{CallLog, CallTrace, CallTraceStep};
+use types::{CallLog, CallLogKind, CallTrace, CallTraceStep};
 
 pub(crate) mod utils;
 
@@ -116,7 +119,15 @@ pub struct TracingInspector {
     traces: CallTraceArena,
     /// Tracks active calls
     trace_stack: Vec<TraceStackEntry>,
-    /// Number of logs recorded so far, used as the index of the next log.
+    /// Whether a handler has emitted logs or run messages under an implicit root.
+    handler_logs: bool,
+    /// Trace and log positions of the recorded logs in log index order, kept once `handler_logs`
+    /// is set, so that a handler rollback pops only the logs it discards. A failed frame can
+    /// leave entries out of order, but the frame already hides their logs.
+    log_stack: Vec<(usize, usize)>,
+    /// Index of the first log of this transaction in the block.
+    first_log_index: usize,
+    /// Index of the next log.
     log_count: usize,
     /// Tracks recorded steps waiting for `step_end`.
     ///
@@ -133,6 +144,8 @@ pub struct TracingInspector {
     ///
     /// This is filled during execution.
     features: EvmFeatures,
+    /// Active frame-transaction trace bookkeeping.
+    frame_transaction: Option<FrameTracing>,
     /// Pool of reusable _empty_ step vectors to reduce allocations.
     ///
     /// All `Vec<CallTraceStep>` are always empty but may have capacity.
@@ -148,6 +161,14 @@ impl Default for TracingInspector {
     fn default() -> Self {
         Self::new(TracingInspectorConfig::default())
     }
+}
+
+#[derive(Clone, Debug)]
+struct FrameTracing {
+    payload: Arc<TxEip8141>,
+    active: usize,
+    nodes: Vec<Option<usize>>,
+    log_start: usize,
 }
 
 impl TracingInspector {
@@ -168,11 +189,15 @@ impl TracingInspector {
             traces,
             budget: TraceBudget::default(),
             trace_stack: Vec::new(),
+            handler_logs: false,
+            log_stack: Vec::new(),
+            first_log_index: 0,
             log_count: 0,
             step_stack: Vec::new(),
             recorded_steps: 0,
             spec_id: None,
             features: EvmFeatures::default(),
+            frame_transaction: None,
             reusable_step_vecs: Vec::new(),
             precompiles: None,
         }
@@ -209,11 +234,15 @@ impl TracingInspector {
         let Self {
             traces,
             trace_stack,
+            handler_logs,
+            log_stack,
+            first_log_index,
             log_count,
             step_stack,
             recorded_steps,
             spec_id,
             features,
+            frame_transaction,
             precompiles,
             // kept
             rpc_only: _,
@@ -230,12 +259,20 @@ impl TracingInspector {
                 let mut steps = mem::take(&mut node.trace.steps);
                 // ensure steps are cleared
                 steps.clear();
-                reusable_step_vecs.push(steps);
+                // Synthetic roots and entries without interpreter steps allocate no buffer.
+                // Caching those empty Vec headers would grow this pool on every frame reset.
+                if steps.capacity() != 0 {
+                    reusable_step_vecs.push(steps);
+                }
             }
         }
 
+        *frame_transaction = None;
         traces.clear();
         trace_stack.clear();
+        *handler_logs = false;
+        log_stack.clear();
+        *first_log_index = 0;
         *log_count = 0;
         step_stack.clear();
         *recorded_steps = 0;
@@ -309,7 +346,9 @@ impl TracingInspector {
     /// This allows setting it manually by consuming the execution result's gas for example.
     #[inline]
     pub fn set_transaction_gas_limit(&mut self, gas_limit: u64) {
-        if let Some(node) = self.traces.arena.first_mut() {
+        if let Some(node) = self.traces.arena.first_mut()
+            && !node.trace.frame_transaction_root
+        {
             node.trace.gas_limit = gas_limit;
         }
     }
@@ -321,6 +360,7 @@ impl TracingInspector {
     /// [`Self::fuse`] clears it, so set it again before each transaction.
     #[inline]
     pub const fn set_next_log_index(&mut self, index: usize) {
+        self.first_log_index = index;
         self.log_count = index;
     }
 
@@ -345,7 +385,9 @@ impl TracingInspector {
     /// EVM's call entry point may not reflect the actual transaction sender.
     #[inline]
     pub fn set_transaction_caller(&mut self, caller: Address) {
-        if let Some(node) = self.traces.arena.first_mut() {
+        if let Some(node) = self.traces.arena.first_mut()
+            && !node.trace.frame_transaction_root
+        {
             node.trace.caller = caller;
         }
     }
@@ -380,6 +422,47 @@ impl TracingInspector {
     #[inline]
     pub fn geth_builder(&self) -> GethTraceBuilder<'_> {
         GethTraceBuilder::new_borrowed(self.traces.nodes()).with_features(self.features)
+    }
+
+    fn next_log_index<T: EvmTypes>(&mut self, host: &evm2::Evm<'_, T>) -> usize {
+        // A regular depth-zero transaction already accounts for reverts in its call hooks.
+        // Consult the transaction journal for handlers that run outside that call tree.
+        if !self.handler_logs && self.trace_stack.first().is_none_or(|entry| entry.trace_idx != 0) {
+            self.handler_logs = true;
+            // Earlier logs followed their call outcomes, and a handler rollback can still
+            // discard the ones below the log count.
+            let end = self.log_count as u64;
+            let nodes = self.traces.nodes();
+            for (trace_idx, node) in nodes.iter().enumerate() {
+                for (log_idx, log) in node.logs.iter().enumerate() {
+                    if log.index < end {
+                        self.log_stack.push((trace_idx, log_idx));
+                    }
+                }
+            }
+            self.log_stack
+                .sort_by_key(|&(trace_idx, log_idx)| nodes[trace_idx].logs[log_idx].index);
+        }
+        if self.handler_logs {
+            self.sync_transaction_logs(host.state().observed_log_count());
+        }
+        let index = self.log_count;
+        self.log_count += 1;
+        index
+    }
+
+    /// A handler can roll back a checkpoint spanning several calls. Retain the attempted logs
+    /// in the raw trace while hiding the discarded suffix from the call tracer.
+    fn sync_transaction_logs(&mut self, count: usize) {
+        let next = self.first_log_index + count;
+        while let Some(&(trace_idx, log_idx)) = self.log_stack.last()
+            && let log = &mut self.traces.arena[trace_idx].logs[log_idx]
+            && log.index >= next as u64
+        {
+            log.kind = CallLogKind::Reverted;
+            self.log_stack.pop();
+        }
+        self.log_count = next;
     }
 
     /// Returns the last trace [CallTrace] index from the stack.
@@ -428,15 +511,25 @@ impl TracingInspector {
         gas_limit: u64,
         maybe_precompile: Option<bool>,
     ) {
+        let frame_index = self.frame_transaction.as_ref().and_then(|frames| {
+            (depth == self.traces.arena[0].trace.depth).then_some(frames.active)
+        });
+        let depth = depth.saturating_add(u16::from(self.frame_transaction.is_some()));
+
         // find an empty steps vec or create a new one
         let steps = self.reusable_step_vecs.pop().unwrap_or_default();
 
         // the currently active call is the parent of the new call
-        let parent = self.trace_stack.last().map(|entry| entry.trace_idx);
+        let parent = self
+            .trace_stack
+            .last()
+            .map(|entry| entry.trace_idx)
+            .or_else(|| self.frame_transaction.as_ref().map(|_| 0));
 
         let trace_idx = self.traces.push_trace(
             parent,
             CallTrace {
+                frame_index,
                 depth,
                 address,
                 kind,
@@ -450,6 +543,13 @@ impl TracingInspector {
                 ..Default::default()
             },
         );
+        if let Some(index) = frame_index {
+            self.frame_transaction.as_mut().unwrap().nodes[index] = Some(trace_idx);
+        }
+        // Only a new depth-zero root takes index zero, and it replaces the recorded logs.
+        if trace_idx == 0 {
+            self.log_stack.clear();
+        }
         self.trace_stack.push(TraceStackEntry { trace_idx, log_count: self.log_count });
     }
 
@@ -784,8 +884,131 @@ impl TracingInspector {
 }
 
 impl<T: EvmTypes> Inspector<T> for TracingInspector {
+    fn frame_transaction_start(
+        &mut self,
+        tx: &Arc<TxEip8141>,
+        gas: &FrameGas,
+        host: &mut T::Host<'_>,
+    ) {
+        self.frame_transaction = Some(FrameTracing {
+            payload: Arc::clone(tx),
+            active: 0,
+            nodes: alloc::vec![None; tx.frames.len()],
+            log_start: self.log_count,
+        });
+        self.spec_id = Some(host.spec_id());
+        self.features = host.version().features;
+        self.traces.arena[0].trace = CallTrace {
+            frame_transaction_root: true,
+            depth: host.initial_call_depth(),
+            address: ENTRY_POINT,
+            caller: tx.sender,
+            gas_limit: gas.maximum,
+            ..Default::default()
+        };
+    }
+
+    fn frame_start(&mut self, index: usize, _frame: &Frame, _host: &mut T::Host<'_>) {
+        self.frame_transaction.as_mut().unwrap().active = index;
+    }
+
+    fn frame_end(
+        &mut self,
+        index: usize,
+        receipt: &FrameReceipt,
+        output: &Bytes,
+        stop: InstrStop,
+        host: &mut T::Host<'_>,
+    ) {
+        let frames = self.frame_transaction.as_mut().unwrap();
+        frames.active = index;
+        let frame = frames.payload.frames[index].clone();
+        let sender = frames.payload.sender;
+        let node = if let Some(node) = frames.nodes[index] {
+            node
+        } else {
+            self.start_trace_on_call(
+                host.initial_call_depth(),
+                frame.resolved_target(sender),
+                if self.config.record_inputs { frame.data.clone() } else { Bytes::new() },
+                frame.value,
+                if frame.mode == FrameMode::Verify { CallKind::StaticCall } else { CallKind::Call },
+                if frame.mode == FrameMode::Sender { sender } else { ENTRY_POINT },
+                frame.limits.execution,
+                None,
+            );
+            self.pop_trace().trace_idx
+        };
+        let trace = &mut self.traces.arena[node].trace;
+        trace.frame_index = Some(index);
+        trace.frame_mode = Some(frame.mode.into());
+        trace.gas_limit = frame.limits.execution;
+        trace.gas_used = receipt.gas_used.execution;
+        trace.state_gas_used = receipt.gas_used.state;
+        trace.output = output.clone();
+        trace.status = Some(stop);
+        trace.success = receipt.status == FrameStatus::Success;
+        trace.skipped = receipt.status == FrameStatus::SkippedAtomicBatch;
+    }
+
+    fn frame_transaction_end(&mut self, result: &evm2::TxResult<T>, _host: &mut T::Host<'_>) {
+        let outcome = result.frame.as_ref().expect("native frame outcome");
+        let frames = self.frame_transaction.take().unwrap();
+        for (index, receipt) in outcome.receipts.iter().enumerate() {
+            let node = frames.nodes[index].expect("every frame has a trace node");
+            let end = frames.nodes[index + 1..]
+                .iter()
+                .flatten()
+                .next()
+                .copied()
+                .unwrap_or(self.traces.arena.len());
+            let trace = &mut self.traces.arena[node].trace;
+            trace.state_gas_used = receipt.gas_used.state;
+            trace.gas_used = receipt.gas_used.execution;
+            trace.output = outcome.outputs[index].clone();
+            trace.success = receipt.status == FrameStatus::Success;
+            trace.skipped = receipt.status == FrameStatus::SkippedAtomicBatch;
+            trace.status = Some(outcome.stops[index]);
+            trace.rolled_back = outcome.rolled_back[index];
+            if trace.rolled_back {
+                for child in &mut self.traces.arena[node..end] {
+                    child.trace.rolled_back = true;
+                    child.logs.clear();
+                    child.ordering.retain(|member| !matches!(member, TraceMemberOrder::Log(_)));
+                }
+            }
+        }
+        // Atomic rollback can remove earlier logs after later calls have assigned their indices.
+        // Reindex surviving logs in emission order, retaining the caller's block-wide offset.
+        let mut visible = alloc::vec![true; self.traces.arena.len()];
+        let mut logs = Vec::new();
+        for node in self.traces.arena.iter().skip(1) {
+            visible[node.idx] = node.trace.success
+                && !node.trace.rolled_back
+                && node.parent.is_none_or(|parent| visible[parent]);
+            if visible[node.idx] {
+                logs.extend(
+                    node.logs.iter().enumerate().map(|(index, log)| (log.index, node.idx, index)),
+                );
+            }
+        }
+        logs.sort_unstable();
+        for (index, (_, node, log)) in logs.into_iter().enumerate() {
+            self.traces.arena[node].logs[log].index = (frames.log_start + index) as u64;
+        }
+        self.log_count = frames.log_start
+            + outcome.receipts.iter().map(|receipt| receipt.logs.len()).sum::<usize>();
+        let root = &mut self.traces.arena[0].trace;
+        root.gas_used = result.tx_gas_used();
+        root.state_gas_used = result.state_gas_spent;
+        root.success =
+            outcome.receipts.iter().all(|receipt| receipt.status == FrameStatus::Success);
+        root.status = Some(result.stop);
+    }
+
     #[inline]
     fn initialize_interp(&mut self, interp: &mut Interpreter<'_, '_, T>) {
+        self.last_trace().trace.entered_evm = true;
         if self.spec_id.is_none() {
             self.spec_id = Some(interp.spec());
         }
@@ -825,22 +1048,31 @@ impl<T: EvmTypes> Inspector<T> for TracingInspector {
         self.budget.halt(interp, true);
     }
 
-    fn log(&mut self, log: &Log, _host: &mut T::Host<'_>) {
-        if self.config.record_logs {
-            let log_count = self.log_count;
-            self.log_count += 1;
-            // Embedders can emit logs outside any call, before the first or after the last. They
-            // still take a log index but have no trace to attach to.
-            if self.trace_stack.is_empty() {
-                return;
-            }
-            let trace = self.last_trace();
-            trace.ordering.push(TraceMemberOrder::Log(trace.logs.len()));
-            trace.logs.push(
-                CallLog::from(log.clone())
-                    .with_position(trace.children.len() as u64)
-                    .with_index(log_count as u64),
-            );
+    fn log(&mut self, log: &Log, host: &mut T::Host<'_>) {
+        if !self.config.record_logs {
+            return;
+        }
+        let index = self.next_log_index(host);
+        let (trace_idx, kind) = if let Some(entry) = self.trace_stack.last() {
+            (entry.trace_idx, CallLogKind::Call)
+        } else {
+            (0, CallLogKind::Transaction)
+        };
+        let trace = &mut self.traces.arena[trace_idx];
+        let mut log = CallLog::from(log.clone())
+            .with_position(trace.children.len() as u64)
+            .with_index(index as u64);
+        log.kind = kind;
+        if self.handler_logs {
+            self.log_stack.push((trace_idx, trace.logs.len()));
+        }
+        trace.ordering.push(TraceMemberOrder::Log(trace.logs.len()));
+        trace.logs.push(log);
+    }
+
+    fn logs_end(&mut self, count: usize) {
+        if self.handler_logs {
+            self.sync_transaction_logs(count);
         }
     }
 
@@ -1080,6 +1312,226 @@ impl TraceStackEntry {
     const HIDDEN: usize = usize::MAX;
 }
 
+#[cfg(test)]
+mod frame_tests {
+    //! Repeated tracing releases transaction owners and retains only reusable step allocations.
+
+    use super::*;
+    use alloc::{
+        sync::{Arc, Weak},
+        vec,
+    };
+    use alloy_consensus::transaction::Recovered;
+    use alloy_eips::eip8141::FrameLimits;
+    use core::ops::Deref;
+    use evm2::{
+        BaseEvmTypes, Evm, Precompiles,
+        bytecode::Bytecode,
+        env::BlockEnvExt,
+        ethereum::{TxEnvelope, ethereum_tx_registry},
+        evm::{AccountInfo, InMemoryDB},
+    };
+
+    const SENDER: Address = Address::with_last_byte(0xa0);
+    const BODY: Address = Address::with_last_byte(0xb0);
+
+    fn transaction(data: Bytes) -> Recovered<TxEnvelope> {
+        Recovered::new_unchecked(
+            TxEnvelope::Eip8141(TxEip8141 {
+                chain_id: 1,
+                sender: SENDER,
+                nonce_keys: Some(vec![]),
+                frames: [
+                    (FrameMode::Verify, SENDER, 3, Bytes::new()),
+                    (FrameMode::Sender, BODY, 0, data),
+                ]
+                .into_iter()
+                .map(|(mode, target, flags, data)| Frame {
+                    mode,
+                    target: target.into(),
+                    flags,
+                    data,
+                    limits: FrameLimits { execution: 100_000, state: 300_000 },
+                    ..Default::default()
+                })
+                .collect(),
+                ..Default::default()
+            }),
+            Address::ZERO,
+        )
+    }
+
+    fn evm() -> Evm<'static, BaseEvmTypes> {
+        let mut db = InMemoryDB::default();
+        for (address, code) in [(SENDER, &[0x60, 3, 0x5f, 0x5f, 0xaa][..]), (BODY, &[0x00][..])] {
+            db.insert_account_info(
+                &address,
+                AccountInfo::default()
+                    .with_balance(U256::from(1_000_000_000))
+                    .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+            );
+        }
+        Evm::new(
+            SpecId::BOGOTA,
+            BlockEnvExt::default(),
+            ethereum_tx_registry(SpecId::BOGOTA),
+            db,
+            Precompiles::base(SpecId::BOGOTA),
+        )
+    }
+
+    #[test]
+    fn repeated_frame_and_prefix_resets_bound_the_step_buffer_pool() {
+        let mut evm = evm();
+        let tx = transaction(Bytes::new());
+        let mut inspector = TracingInspector::new(TracingInspectorConfig::all());
+        for iteration in 0..128 {
+            evm.set_inspector(inspector);
+            if iteration % 2 == 0 {
+                evm.validate_frame_prefix(&tx, 1).unwrap();
+            } else {
+                assert!(evm.call_tx(&tx).unwrap().status);
+            }
+            inspector = *evm.clear_inspector_as::<TracingInspector>().unwrap();
+            inspector.fuse();
+            assert!(inspector.frame_transaction.is_none());
+            assert!(inspector.trace_stack.is_empty());
+            assert_eq!(inspector.traces.nodes().len(), 1);
+            assert!(inspector.reusable_step_vecs.len() <= 2, "iteration {iteration}");
+            assert!(inspector.reusable_step_vecs.iter().all(|steps| steps.capacity() != 0));
+        }
+        let pool_len = inspector.reusable_step_vecs.len();
+        for _ in 0..128 {
+            inspector.fuse();
+            assert_eq!(inspector.reusable_step_vecs.len(), pool_len);
+        }
+    }
+
+    #[derive(Debug)]
+    struct OwnedPayload {
+        bytes: Vec<u8>,
+        _alive: Arc<()>,
+    }
+
+    impl AsRef<[u8]> for OwnedPayload {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+
+    fn tracked_data() -> (Bytes, Weak<()>) {
+        type InnerBytes = <Bytes as Deref>::Target;
+        let alive = Arc::new(());
+        let weak = Arc::downgrade(&alive);
+        let data =
+            Bytes(InnerBytes::from_owner(OwnedPayload { bytes: vec![42; 16_384], _alive: alive }));
+        (data, weak)
+    }
+
+    #[test]
+    fn native_traces_release_frame_payloads_on_completion_or_reset() {
+        for failed in [false, true] {
+            for prefix in [false, true] {
+                let (data, weak) = tracked_data();
+                let tx = transaction(data);
+                let mut evm = evm();
+                if failed {
+                    evm.database_as_mut::<InMemoryDB>().unwrap().insert_account_info(
+                        &SENDER,
+                        AccountInfo::default().with_balance(U256::from(1_000_000_000)).with_code(
+                            Bytecode::new_legacy(Bytes::from_static(&[0x5f, 0x5f, 0xfd])),
+                        ),
+                    );
+                }
+                evm.set_inspector(TracingInspector::new(TracingInspectorConfig::none()));
+                if prefix {
+                    assert_eq!(evm.validate_frame_prefix(&tx, 1).is_err(), failed);
+                } else if failed {
+                    assert!(evm.call_tx(&tx).is_err());
+                } else {
+                    assert!(evm.call_tx(&tx).unwrap().status);
+                }
+                let mut inspector = evm.clear_inspector_as::<TracingInspector>().unwrap();
+                drop(tx);
+                assert_eq!(inspector.frame_transaction.is_some(), failed);
+                assert_eq!(weak.upgrade().is_some(), failed, "failed={failed}, prefix={prefix}");
+                if !failed {
+                    assert!(
+                        inspector.traces().nodes().iter().all(|node| node.trace.data.is_empty())
+                    );
+                }
+                inspector.fuse();
+                assert!(weak.upgrade().is_none(), "failed={failed}, prefix={prefix}");
+            }
+        }
+    }
+
+    #[cfg(feature = "js-tracer")]
+    mod js {
+        use super::*;
+        use crate::tracing::js::JsInspector;
+
+        #[test]
+        fn fused_js_tracers_release_frame_payload_and_callback_owners() {
+            let mut evm = evm();
+            let mut inspector = JsInspector::new(
+                r#"{
+                step: function(log) { this.log = log; },
+                enter: function(frame) { this.frame = frame; },
+                exit: function(result) { this.exitResult = result; },
+                fault: function() {}, result: function() { return 1; }
+            }"#
+                .into(),
+                serde_json::Value::Null,
+            )
+            .unwrap();
+            for iteration in 0..32 {
+                let (data, weak) = tracked_data();
+                let tx = transaction(data);
+                evm.set_inspector(inspector);
+                if iteration % 2 == 0 {
+                    evm.validate_frame_prefix(&tx, 1).unwrap();
+                } else {
+                    let result = evm.transact(&tx).unwrap().detach();
+                    inspector = *evm.clear_inspector_as::<JsInspector>().unwrap();
+                    let block = *evm.block();
+                    assert_eq!(
+                        inspector.json_result(&result, &tx, &block, evm.database_mut()).unwrap(),
+                        serde_json::json!(1)
+                    );
+                    evm.set_inspector(inspector);
+                }
+                inspector = *evm.clear_inspector_as::<JsInspector>().unwrap();
+                drop(tx);
+                // Result collection still needs the original envelope until the inspector is reset.
+                assert!(weak.upgrade().is_some());
+                inspector.fuse().unwrap();
+                boa_gc::force_collect();
+                assert!(weak.upgrade().is_none(), "iteration {iteration}");
+            }
+        }
+    }
+
+    #[test]
+    fn frame_start_shares_prepared_payload_and_gas() {
+        let tx = Arc::new(TxEip8141::default());
+        let mut evm = evm();
+        let mut gas = FrameGas::calculate(&tx, evm.version()).unwrap();
+        gas.maximum += 1;
+        let mut inspector = TracingInspector::new(TracingInspectorConfig::none());
+        <TracingInspector as Inspector<BaseEvmTypes>>::frame_transaction_start(
+            &mut inspector,
+            &tx,
+            &gas,
+            &mut evm,
+        );
+        assert!(Arc::ptr_eq(&inspector.frame_transaction.as_ref().unwrap().payload, &tx));
+        assert_eq!(inspector.traces.nodes()[0].trace.gas_limit, gas.maximum);
+        inspector.fuse();
+        assert_eq!(Arc::strong_count(&tx), 1);
+    }
+}
+
 /// A step waiting for `step_end`.
 #[derive(Clone, Copy, Debug)]
 struct PendingStep {
@@ -1116,7 +1568,7 @@ mod tests {
     use evm2::{BaseEvmTypes, Evm, Precompiles, ethereum::ethereum_tx_registry, evm::InMemoryDB};
 
     #[test]
-    fn log_and_selfdestruct_without_active_frame() {
+    fn selfdestruct_without_active_frame() {
         let mut inspector = TracingInspector::new(TracingInspectorConfig::none().record_logs());
         let mut host = Evm::<BaseEvmTypes>::new(
             SpecId::CANCUN,
@@ -1125,13 +1577,8 @@ mod tests {
             InMemoryDB::default(),
             Precompiles::base(SpecId::CANCUN),
         );
+
         let traces = inspector.traces.clone();
-
-        Inspector::<BaseEvmTypes>::log(&mut inspector, &Log::default(), &mut host);
-
-        assert_eq!(inspector.log_count, 1);
-        assert!(inspector.traces.nodes().iter().all(|node| node.logs.is_empty()));
-        assert_eq!(inspector.traces, traces);
 
         Inspector::<BaseEvmTypes>::selfdestruct(
             &mut inspector,
@@ -1142,5 +1589,35 @@ mod tests {
         );
 
         assert_eq!(inspector.traces, traces);
+    }
+
+    #[test]
+    fn regular_call_respects_next_log_index() {
+        let mut inspector = TracingInspector::new(TracingInspectorConfig::none().record_logs());
+        let mut host = Evm::<BaseEvmTypes>::new(
+            SpecId::CANCUN,
+            Default::default(),
+            ethereum_tx_registry(SpecId::CANCUN),
+            InMemoryDB::default(),
+            Precompiles::base(SpecId::CANCUN),
+        );
+        inspector.start_trace_on_call(
+            0,
+            Address::ZERO,
+            Bytes::new(),
+            U256::ZERO,
+            CallKind::Call,
+            Address::ZERO,
+            0,
+            None,
+        );
+        let event = Log::default();
+        for index in [5, 0] {
+            inspector.set_next_log_index(index);
+            Inspector::<BaseEvmTypes>::log(&mut inspector, &event, &mut host);
+            host.log(event.clone());
+        }
+        let logs = &inspector.traces.nodes()[0].logs;
+        assert_eq!([logs[0].index, logs[1].index], [5, 0]);
     }
 }

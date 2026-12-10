@@ -24,7 +24,7 @@ pub use opcode_config::{OpcodeChange, OpcodeConfig, OpcodeView};
 /// The name is a bit misleading: this is a catch-all runtime configuration object. It stores fork
 /// configuration such as active EVM features, and also stores regular runtime configuration values
 /// such as chain ID, memory limits, code size limits, gas caps, and gas parameters.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
     /// Dynamic gas parameter table.
     // Gas params are data on the active version so changes automatically affect every
@@ -418,6 +418,23 @@ mod tests {
         let mut amsterdam_without_eip8037 = Version::new(SpecId::AMSTERDAM);
         amsterdam_without_eip8037.features.remove(EvmFeatures::EIP8037);
         assert_eq!(amsterdam_without_eip8037.tx_gas_caps(), (MAX_TX_GAS_LIMIT_OSAKA, u64::MAX));
+    }
+
+    #[test]
+    fn bogota_activates_frame_and_self_delegation_opcodes() {
+        let amsterdam = Version::base(SpecId::AMSTERDAM);
+        let bogota = Version::base(SpecId::BOGOTA);
+        for opcode in [op::APPROVE, op::SETSELFDELEGATE] {
+            assert!(opcode_config(SpecId::AMSTERDAM).is_unknown_opcode(opcode));
+            assert!(!opcode_config(SpecId::BOGOTA).is_unknown_opcode(opcode));
+        }
+        for opcode in [0xb6, 0xb7] {
+            assert!(opcode_config(SpecId::BOGOTA).is_unknown_opcode(opcode));
+        }
+        assert_eq!(op::SETSELFDELEGATE, 0xa7);
+        assert_eq!(opcode_config(SpecId::BOGOTA).static_gas(op::SETSELFDELEGATE), 0);
+        assert_eq!(bogota.gas_params.get(GasId::SetSelfDelegate), 9_500);
+        assert_eq!(amsterdam.gas_params.get(GasId::SetSelfDelegate), 0);
     }
 
     #[test]
@@ -971,6 +988,25 @@ evm_versions! {
         ],
     }
 
+    BOGOTA {
+        features: [
+            EIP8141,
+            EIP7851,
+            EIP8151,
+        ],
+        ops: [
+            APPROVE: ZERO,
+            TXPARAM: BASE,
+            FRAMEDATALOAD: VERYLOW,
+            FRAMEDATACOPY: VERYLOW,
+            FRAMEPARAM: BASE,
+            HASCLAIM: VERYLOW,
+            SETSELFDELEGATE: ZERO,
+        ],
+        dynamic_gas: [
+            SetSelfDelegate: 9500,
+        ],
+    }
 }
 
 macro_rules! op_instr {
@@ -1132,5 +1168,12 @@ macro_rules! op_instr {
     (@path $ty:ident, REVERT) => { instr::revert<$ty> };
     (@path $ty:ident, INVALID) => { instr::invalid<$ty> };
     (@path $ty:ident, SELFDESTRUCT) => { instr::selfdestruct<$ty> };
+    (@path $ty:ident, SETSELFDELEGATE) => { instr::setselfdelegate<$ty> };
+    (@path $ty:ident, APPROVE) => { instr::approve<$ty> };
+    (@path $ty:ident, TXPARAM) => { instr::txparam<$ty> };
+    (@path $ty:ident, FRAMEDATALOAD) => { instr::framedataload<$ty> };
+    (@path $ty:ident, FRAMEDATACOPY) => { instr::framedatacopy<$ty> };
+    (@path $ty:ident, FRAMEPARAM) => { instr::frameparam<$ty> };
+    (@path $ty:ident, HASCLAIM) => { instr::hasclaim<$ty> };
 }
 use op_instr;

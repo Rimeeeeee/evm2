@@ -52,6 +52,21 @@ pub struct DecodedCallTrace {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize), serde(from = "trace_serde::CallTraceDe"))]
 pub struct CallTrace {
+    /// Synthetic root collecting the ordered frames of an EIP-8141 transaction.
+    pub frame_transaction_root: bool,
+    /// Whether this call initialized an interpreter, rather than stopping at entry.
+    pub entered_evm: bool,
+    /// Ordered frame index for top-level frame transaction nodes.
+    pub frame_index: Option<usize>,
+    /// Protocol frame mode, encoded as 0..=3.
+    pub frame_mode: Option<u8>,
+    /// Final state gas attributed after cross-frame restoration and rollback.
+    pub state_gas_used: u64,
+    /// Whether the frame belongs to a rolled-back atomic group.
+    pub rolled_back: bool,
+    /// Whether this frame was skipped by atomic-batch control flow.
+    pub skipped: bool,
+
     /// The inspector-visible depth of the call.
     ///
     /// Top-level calls start at [`evm2::Evm::initial_call_depth`], normally zero. Above zero,
@@ -117,9 +132,12 @@ pub struct CallTrace {
 }
 
 impl CallTrace {
-    /// Returns true if the status code is an error or revert, See [InstrStop::Revert].
+    /// Returns whether execution or the protocol frame failed.
     #[inline]
     pub const fn is_error(&self) -> bool {
+        if self.skipped || (self.frame_transaction_root && !self.success) {
+            return true;
+        }
         let Some(status) = self.status else {
             return false;
         };
@@ -187,6 +205,12 @@ impl CallTrace {
 
     /// Returns the error message if it is an erroneous result.
     pub(crate) fn as_error_msg(&self, kind: TraceStyle) -> Option<String> {
+        if self.frame_transaction_root && !self.success {
+            return Some("frame transaction failed".to_string());
+        }
+        if self.skipped {
+            return Some("frame skipped".to_string());
+        }
         self.status.and_then(|status| utils::fmt_error_msg(status, kind))
     }
 
@@ -237,6 +261,26 @@ pub struct DecodedCallLog {
     pub params: Option<Vec<(String, String)>>,
 }
 
+/// How an observed log participates in the transaction's call trace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CallLogKind {
+    /// Emitted by a call and subject to its outcome.
+    #[default]
+    Call,
+    /// Emitted by the transaction handler outside a call.
+    Transaction,
+    /// Discarded by a journal rollback outside the recorded call tree.
+    Reverted,
+}
+
+impl CallLogKind {
+    #[cfg(feature = "serde")]
+    const fn is_call(&self) -> bool {
+        matches!(self, Self::Call)
+    }
+}
+
 /// A log with optional decoded data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -251,12 +295,22 @@ pub struct CallLog {
     pub position: u64,
     /// The position of the log relative to subcalls within the same trace.
     pub index: u64,
+    /// Whether this log belongs to a call or the surrounding transaction.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "CallLogKind::is_call"))]
+    pub kind: CallLogKind,
 }
 
 impl From<Log> for CallLog {
     /// Converts a [`Log`] into a [`CallLog`].
     fn from(log: Log) -> Self {
-        Self { address: log.address, raw_log: log.data, decoded: None, position: 0, index: 0 }
+        Self {
+            address: log.address,
+            raw_log: log.data,
+            decoded: None,
+            position: 0,
+            index: 0,
+            kind: CallLogKind::Call,
+        }
     }
 }
 
@@ -353,7 +407,7 @@ impl CallTraceNode {
     /// Returns true if this is a call to a precompile
     #[inline]
     pub fn is_precompile(&self) -> bool {
-        self.trace.maybe_precompile.unwrap_or(false)
+        self.trace.maybe_precompile.unwrap_or(false) && self.trace.frame_index.is_none()
     }
 
     /// Returns the kind of call the trace belongs to
@@ -405,8 +459,9 @@ impl CallTraceNode {
         output: impl FnOnce() -> Bytes,
     ) -> TransactionTrace {
         let action = self.parity_action_with(data);
-        let result = (!self.trace.is_error() || self.trace.is_revert())
-            .then(|| self.parity_trace_output_with(output()));
+        let result =
+            (!self.trace.is_error() || self.trace.is_revert() || self.trace.frame_transaction_root)
+                .then(|| self.parity_trace_output_with(output()));
         let error = self.trace.as_error_msg(TraceStyle::Parity);
         TransactionTrace { action, error, result, trace_address, subtraces: self.children.len() }
     }
@@ -499,6 +554,15 @@ impl CallTraceNode {
 
     /// Converts this call trace into an _empty_ geth [CallFrame]
     pub fn geth_empty_call_frame(&self, include_logs: bool) -> CallFrame {
+        self.geth_call_frame_with_logs(include_logs, true, false)
+    }
+
+    pub(crate) fn geth_call_frame_with_logs(
+        &self,
+        include_logs: bool,
+        call_logs_visible: bool,
+        selfdestruct_child: bool,
+    ) -> CallFrame {
         let mut call_frame = CallFrame {
             typ: self.trace.kind.to_str().into(),
             from: self.trace.caller,
@@ -519,11 +583,22 @@ impl CallTraceNode {
             // STATICCALL frames don't have a value
             call_frame.value = None;
         }
+        if self.trace.frame_index.is_some() {
+            call_frame.execution_gas_used = Some(U256::from(self.trace.gas_used));
+            call_frame.state_gas_used = Some(U256::from(self.trace.state_gas_used));
+        }
 
         // we need to populate error and revert reason
         if !self.trace.success {
             if self.kind().is_any_create() {
                 call_frame.to = None;
+            }
+
+            if self.trace.frame_index.is_none()
+                && !self.status().is_some_and(InstrStop::is_frame_revert)
+            {
+                call_frame.gas_used = U256::from(self.trace.gas_limit);
+                call_frame.output = None;
             }
 
             call_frame.revert_reason = utils::maybe_revert_reason(self.trace.output.as_ref());
@@ -533,14 +608,25 @@ impl CallTraceNode {
         }
 
         if include_logs && !self.logs.is_empty() {
+            // A handler emits its logs outside a call, so on a root that self-destructed they
+            // follow the SELFDESTRUCT child that the caller appends.
+            let after_child = u64::from(selfdestruct_child && self.is_selfdestruct());
             call_frame.logs = self
                 .logs
                 .iter()
+                .filter(|log| match log.kind {
+                    CallLogKind::Call => call_logs_visible,
+                    CallLogKind::Transaction => true,
+                    CallLogKind::Reverted => false,
+                })
                 .map(|log| CallLogFrame {
                     address: Some(log.address),
                     topics: Some(log.raw_log.topics().to_vec()),
                     data: Some(log.raw_log.data.clone()),
-                    position: Some(log.position),
+                    position: Some(
+                        log.position
+                            + if log.kind == CallLogKind::Transaction { after_child } else { 0 },
+                    ),
                     index: Some(log.index),
                 })
                 .collect();
@@ -866,7 +952,7 @@ impl CallTraceStep {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<CallTraceStep>() == 128);
-    assert!(size_of::<CallTrace>() == 264);
+    assert!(size_of::<CallTrace>() == 296);
 };
 
 /// The data of a [`CallTraceStep`] that most steps do not have.
@@ -1074,6 +1160,20 @@ mod trace_serde {
     #[derive(Serialize)]
     #[serde(rename = "CallTrace")]
     struct CallTraceSer<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frame_transaction_root: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        entered_evm: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frame_index: Option<Option<usize>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frame_mode: Option<Option<u8>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        state_gas_used: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rolled_back: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped: Option<bool>,
         depth: usize,
         success: bool,
         caller: &'a Address,
@@ -1099,6 +1199,20 @@ mod trace_serde {
     #[derive(Deserialize)]
     #[serde(rename = "CallTrace")]
     pub(super) struct CallTraceDe {
+        #[serde(default)]
+        frame_transaction_root: bool,
+        #[serde(default)]
+        entered_evm: bool,
+        #[serde(default)]
+        frame_index: Option<usize>,
+        #[serde(default)]
+        frame_mode: Option<u8>,
+        #[serde(default)]
+        state_gas_used: u64,
+        #[serde(default)]
+        rolled_back: bool,
+        #[serde(default)]
+        skipped: bool,
         depth: usize,
         success: bool,
         caller: Address,
@@ -1125,7 +1239,16 @@ mod trace_serde {
 
     impl Serialize for CallTrace {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let binary = !serializer.is_human_readable();
             CallTraceSer {
+                frame_transaction_root: (binary || self.frame_transaction_root)
+                    .then_some(self.frame_transaction_root),
+                entered_evm: (binary || self.entered_evm).then_some(self.entered_evm),
+                frame_index: (binary || self.frame_index.is_some()).then_some(self.frame_index),
+                frame_mode: (binary || self.frame_mode.is_some()).then_some(self.frame_mode),
+                state_gas_used: (binary || self.state_gas_used != 0).then_some(self.state_gas_used),
+                rolled_back: (binary || self.rolled_back).then_some(self.rolled_back),
+                skipped: (binary || self.skipped).then_some(self.skipped),
                 depth: self.depth.into(),
                 success: self.success,
                 caller: &self.caller,
@@ -1159,6 +1282,13 @@ mod trace_serde {
                 transferred_value: trace.selfdestruct_transferred_value,
             };
             Self {
+                frame_transaction_root: trace.frame_transaction_root,
+                entered_evm: trace.entered_evm,
+                frame_index: trace.frame_index,
+                frame_mode: trace.frame_mode,
+                state_gas_used: trace.state_gas_used,
+                rolled_back: trace.rolled_back,
+                skipped: trace.skipped,
                 // A depth above the call depth limit is not a recorded trace.
                 depth: trace.depth.try_into().unwrap_or(u16::MAX),
                 success: trace.success,
@@ -1304,5 +1434,33 @@ mod opcode_serde {
     {
         let op = u8::deserialize(deserializer)?;
         Ok(OpCode::new_or_unknown(op))
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod frame_serde_tests {
+    use super::*;
+
+    #[test]
+    fn call_trace_roundtrip_preserves_frame_metadata() {
+        let trace = CallTrace {
+            frame_transaction_root: true,
+            entered_evm: true,
+            frame_index: Some(2),
+            frame_mode: Some(3),
+            state_gas_used: 42,
+            rolled_back: true,
+            skipped: true,
+            ..Default::default()
+        };
+        for trace in [CallTrace::default(), trace] {
+            let json = serde_json::to_vec(&trace).unwrap();
+            assert_eq!(serde_json::from_slice::<CallTrace>(&json).unwrap(), trace);
+            for bytes in
+                [rmp_serde::to_vec(&trace).unwrap(), rmp_serde::to_vec_named(&trace).unwrap()]
+            {
+                assert_eq!(rmp_serde::from_slice::<CallTrace>(&bytes).unwrap(), trace);
+            }
+        }
     }
 }
