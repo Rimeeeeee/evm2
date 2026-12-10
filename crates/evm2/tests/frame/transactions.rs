@@ -1,7 +1,6 @@
 //! Native Bogota execution, journal, and settlement regressions.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::{TxEip8141, TxLegacy, transaction::Recovered};
 use alloy_eips::{
     Typed2718,

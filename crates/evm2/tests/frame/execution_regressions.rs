@@ -1,7 +1,6 @@
 //! Frame execution matrices, generated rollback sequences, and custom host integration.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{Frame, FrameMode, FrameReceipt, FrameStatus};
 use alloy_primitives::{Address, B256, Bytes, Log, U256};

@@ -1,7 +1,6 @@
 //! Approval, rollback, async cancellation, and transaction-owner release regressions.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode, FrameStatus};
 use alloy_primitives::{Address, B256, U256};

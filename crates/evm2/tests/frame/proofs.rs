@@ -1,7 +1,6 @@
 //! PROOF-frame verification, purity, isolation, and introspection regressions.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::{TxLegacy, transaction::Recovered};
 use alloy_eips::eip8141::{
     Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER,

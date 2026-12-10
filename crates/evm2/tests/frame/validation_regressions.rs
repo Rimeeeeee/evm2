@@ -1,7 +1,6 @@
 //! Static frame validation, nonce domains, and first-error ordering before database access.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{EXPIRY_DATA_LENGTH, EXPIRY_VERIFIER, Frame, FrameLimits, FrameMode};
 use alloy_primitives::{Address, B256, Bytes, U256};
