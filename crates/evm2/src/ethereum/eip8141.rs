@@ -244,7 +244,7 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         });
     }
     validate_block_gas_limit(host.version(), gas.execution.max(gas.state), host.block.gas_limit)?;
-    validate_structure(tx)?;
+    validate_structure(tx, host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS))?;
     // The requested tip product can exceed U256 even when the signed budget is valid.
     // Saturating before the minimum preserves the arbitrary-precision result.
     let max_priority_fee =
@@ -344,7 +344,10 @@ fn validate_prefix_with_hooks<T: EvmTypes, H: TxHandlerHooks<T>>(
 }
 
 /// Checks frame flags, batching, expiry fields, and proof structure.
-fn validate_structure(tx: &TxEip8141) -> HandlerResult<()> {
+///
+/// With `placeholders`, an empty proof is accepted for any committed length, so an unsigned
+/// simulation can declare its proof length for gas before the proof exists.
+fn validate_structure(tx: &TxEip8141, placeholders: bool) -> HandlerResult<()> {
     // Shared wire validation also applies a fixed gas schedule. Native execution must use
     // the selected Version, so validate structure here and calculate reservations separately.
     if tx.frames.iter().any(Frame::has_reserved_flags) {
@@ -356,7 +359,10 @@ fn validate_structure(tx: &TxEip8141) -> HandlerResult<()> {
     // <https://github.com/ethereum/EIPs/blob/f3d69cfabc2c65607c8d8dd6847bf38418073f4b/EIPS/eip-8141.md#L219>.
     if tx.proofs.len() != proof_frames
         || tx.frames.iter().zip(&tx.proofs).any(|(frame, proof)| {
-            frame.proof().is_none_or(|claim| u32::try_from(proof.len()) != Ok(claim.proof_len))
+            frame.proof().is_none_or(|claim| {
+                u32::try_from(proof.len()) != Ok(claim.proof_len)
+                    && !(placeholders && proof.is_empty())
+            })
         })
     {
         return Err(invalid(FrameTransactionError::InvalidProofFrame));

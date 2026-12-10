@@ -3,7 +3,7 @@
 use crate::common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode, FrameStatus};
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, recovered, set_version, stored};
 use evm2::{
     BaseEvmTypes, Evm, EvmFeatures,
@@ -77,6 +77,13 @@ fn only_omitted_protocol_proofs_are_waived_by_explicit_simulation_mode() {
             let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, 1);
             let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
             assert!(evm.transact(&recovered(tx)).is_err());
+            // An unsigned simulation declares the proof length for gas but has no proof yet.
+            let mut unsigned = self::evm(APPROVE_BOTH, &[]);
+            set_placeholders(&mut unsigned, placeholders);
+            let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, 65);
+            let mut tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
+            tx.proofs = vec![Bytes::new()];
+            assert_eq!(unsigned.transact(&recovered(tx)).is_ok(), placeholders);
         }
     }
 }
