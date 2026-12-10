@@ -61,15 +61,15 @@ pub const BUILDER_EXIT_REQUEST_ADDRESS: Address =
 
 /// EIP-8483 validator PQ registration contract address (provisional).
 ///
-/// Matches execution-specs at `125ebfd7f1801e2b6d9ca3a5f3928ff56dd05fb1`.
+/// Matches execution-specs at `167dd231c4f3c7f456fd17007e329d3b5f53bc9a`.
 pub const VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
-    address!("0x0000cb477fCdAFcE22307A89f990BFF8f87795Aa");
+    address!("0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258");
 
 /// EIP-8483 builder PQ registration contract address (provisional).
 ///
-/// Matches execution-specs at `125ebfd7f1801e2b6d9ca3a5f3928ff56dd05fb1`.
+/// Matches execution-specs at `167dd231c4f3c7f456fd17007e329d3b5f53bc9a`.
 pub const BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
-    address!("0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3");
+    address!("0x00001d225e8c1148b8f9C412a514727f9808ee20");
 
 /// System transaction input for [`Evm::system_call`].
 #[derive(Clone, Debug, PartialEq, Eq)]
