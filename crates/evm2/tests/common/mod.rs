@@ -157,7 +157,14 @@ pub(crate) fn proof(target: Address, key: B256, msg: B256, witness: &[u8]) -> Fr
         mode: FrameMode::Proof,
         target: target.into(),
         data: data.into(),
-        limits: FrameLimits { execution: 20_000, state: 0 },
+        limits: FrameLimits {
+            execution: if target == alloy_eips::eip8141::LEANSPHINCS_VERIFIER {
+                30_000
+            } else {
+                20_000
+            },
+            state: 0,
+        },
         ..Default::default()
     }
 }

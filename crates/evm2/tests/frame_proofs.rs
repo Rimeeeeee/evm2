@@ -6,7 +6,7 @@ use alloy_consensus::{TxLegacy, transaction::Recovered};
 use alloy_eips::eip8141::{
     Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER,
 };
-use alloy_primitives::{Address, B256, TxKind, U256, hex};
+use alloy_primitives::{Address, B256, TxKind, U256, keccak256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame, payload, recovered};
 use evm2::{
     Precompiles, SpecId,
@@ -55,7 +55,7 @@ fn malformed_verifier_inputs_fail_and_consume_every_forwarded_gas_unit() {
     for (run, cost, len) in [
         (frame_verifiers::secp256k1 as fn(&[u8], &mut GasTracker) -> _, 3000, 129),
         (frame_verifiers::p256, 6900, 192),
-        (frame_verifiers::leansphincs, 13200, 7804),
+        (frame_verifiers::leansphincs, 21200, 5746),
     ] {
         for length in [0, 63, len - 1, len, len + 1] {
             let mut gas = GasTracker::new_isolated(cost + 100, 0);
@@ -69,24 +69,32 @@ fn malformed_verifier_inputs_fail_and_consume_every_forwarded_gas_unit() {
 }
 
 #[test]
-fn leansphincs_known_answer_and_mutations_use_the_exact_verifier_abi() {
-    let vector: serde_json::Value =
-        serde_json::from_str(include_str!("data/leansphincs-proof.json")).unwrap();
-    let mut input = hex::decode(vector["public_key"].as_str().unwrap()).unwrap();
-    input.extend(hex::decode(vector["message"].as_str().unwrap()).unwrap());
-    input.extend(hex::decode(vector["signature"].as_str().unwrap()).unwrap());
-    assert_eq!(input.len(), 7804);
-    let mut gas = GasTracker::new_isolated(13201, 0);
+fn leansphincs_claim_mapping_and_mutations_use_the_exact_verifier_abi() {
+    let mut input = leansphincs_input(B256::repeat_byte(3));
+    assert_eq!(input.len(), 5746);
+    let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS + 1, 0);
     let output = frame_verifiers::leansphincs(&input, &mut gas).unwrap();
     assert_eq!(output.into_bytes().as_ref(), U256::ONE.to_be_bytes::<32>());
     assert_eq!(gas.remaining(), 1);
-    for offset in [0, 31, 32, 63, 64, 1000, 7803] {
+    for offset in [0, 31, 32, 63, 64, 99, 100, 1000, 5745] {
         input[offset] ^= 1;
-        let mut gas = GasTracker::new_isolated(20000, 0);
+        let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS + 100, 0);
         assert!(frame_verifiers::leansphincs(&input, &mut gas).is_err());
         assert_eq!(gas.remaining(), 0);
         input[offset] ^= 1;
     }
+    let mut wrong_padding = input.clone();
+    let signature = lean_sphincs::sign(&[11; lean_sphincs::SECRET_KEY_LEN], &[3; 36]);
+    wrong_padding[100..].copy_from_slice(&signature.to_bytes());
+    let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS, 0);
+    assert!(frame_verifiers::leansphincs(&wrong_padding, &mut gas).is_err());
+    assert_eq!(gas.remaining(), 0);
+    input[64] ^= 1;
+    let key = keccak256(&input[64..100]);
+    input[..32].copy_from_slice(key.as_slice());
+    let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS, 0);
+    assert!(frame_verifiers::leansphincs(&input, &mut gas).is_err());
+    assert_eq!(gas.remaining(), 0);
 }
 
 #[test]
@@ -216,37 +224,55 @@ fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
 
 #[test]
 fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results() {
-    let vector: serde_json::Value =
-        serde_json::from_str(include_str!("data/leansphincs-proof.json")).unwrap();
-    let mut input = hex::decode(vector["public_key"].as_str().unwrap()).unwrap();
-    input.extend(hex::decode(vector["message"].as_str().unwrap()).unwrap());
-    input.extend(hex::decode(vector["signature"].as_str().unwrap()).unwrap());
-    let claim = Frame {
-        mode: FrameMode::Proof,
-        target: LEANSPHINCS_VERIFIER.into(),
-        data: input.into(),
-        limits: FrameLimits { execution: 20000, state: 0 },
-        ..Default::default()
-    };
-    let db = common::database([(SENDER, APPROVE_BOTH)]);
-    let mut evm = common::evm(db);
-    let tx = recovered(payload(vec![claim, frame(FrameMode::Verify, SENDER)]));
-    let prefix = evm.validate_frame_prefix(&tx, 2).unwrap();
-    let result = evm.transact(&tx).unwrap().discard();
-    let receipts = result.frame.unwrap().receipts;
-    assert_eq!(receipts[0].gas_used.execution, 20000);
-    assert_eq!(
-        prefix.execution_gas,
-        receipts.iter().map(|receipt| receipt.gas_used.execution).sum::<u64>()
-    );
+    for implicit_message in [false, true] {
+        let message = if implicit_message { B256::ZERO } else { B256::repeat_byte(3) };
+        let input = leansphincs_input(message);
+        let budget = frame_verifiers::LEANSPHINCS_GAS + 1000;
+        let claim = Frame {
+            mode: FrameMode::Proof,
+            target: LEANSPHINCS_VERIFIER.into(),
+            data: input.into(),
+            limits: FrameLimits { execution: budget, state: 0 },
+            ..Default::default()
+        };
+        let db = common::database([(SENDER, APPROVE_BOTH)]);
+        let mut evm = common::evm(db);
+        let mut tx = payload(vec![claim, frame(FrameMode::Verify, SENDER)]);
+        if implicit_message {
+            let signature_hash = tx.signature_hash();
+            let mut input = leansphincs_input(signature_hash);
+            input[32..64].fill(0);
+            tx.frames[0].data = input.into();
+            assert_eq!(tx.signature_hash(), signature_hash);
+        }
+        let tx = recovered(tx);
+        let prefix = evm.validate_frame_prefix(&tx, 2).unwrap();
+        let result = evm.transact(&tx).unwrap().discard();
+        let receipts = result.frame.unwrap().receipts;
+        assert_eq!(receipts[0].gas_used.execution, budget);
+        assert_eq!(
+            prefix.execution_gas,
+            receipts.iter().map(|receipt| receipt.gas_used.execution).sum::<u64>()
+        );
 
-    let mut precompiles = Precompiles::base(SpecId::BOGOTA);
-    let identity = precompiles.as_map().get(&Address::with_last_byte(4)).unwrap();
-    precompiles.as_map_mut().insert(identity.with_address(LEANSPHINCS_VERIFIER));
-    evm.set_precompiles(precompiles);
-    let expected = HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed);
-    assert_eq!(evm.validate_frame_prefix(&tx, 2).unwrap_err(), expected);
-    assert_eq!(evm.transact(&tx).unwrap_err(), expected);
+        let mut precompiles = Precompiles::base(SpecId::BOGOTA);
+        let identity = precompiles.as_map().get(&Address::with_last_byte(4)).unwrap();
+        precompiles.as_map_mut().insert(identity.with_address(LEANSPHINCS_VERIFIER));
+        evm.set_precompiles(precompiles);
+        let expected =
+            HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed);
+        assert_eq!(evm.validate_frame_prefix(&tx, 2).unwrap_err(), expected);
+        assert_eq!(evm.transact(&tx).unwrap_err(), expected);
+    }
+}
+
+fn leansphincs_input(message: B256) -> Vec<u8> {
+    let seed = [11; lean_sphincs::SECRET_KEY_LEN];
+    let pk = lean_sphincs::key_gen(&seed).to_bytes();
+    let mut padded_message = [0; lean_sphincs::MESSAGE_LEN];
+    padded_message[..32].copy_from_slice(message.as_slice());
+    let signature = lean_sphincs::sign(&seed, &padded_message).to_bytes();
+    [keccak256(pk).as_slice(), message.as_slice(), &pk, &signature].concat()
 }
 
 #[test]

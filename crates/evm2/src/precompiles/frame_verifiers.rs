@@ -5,7 +5,10 @@ use crate::{
     precompiles::{PrecompileError, PrecompileHalt, PrecompileOutput, PrecompileResult},
     utils::bool_to_bytes32,
 };
-use alloy_eips::eip8141::{LEANSPHINCS_SIGNATURE_LENGTH, SECP256K1N, SECP256R1N};
+use alloy_eips::eip8141::{
+    LEANSPHINCS_PUBLIC_KEY_LENGTH, LEANSPHINCS_SIGNATURE_LENGTH, PROOF_CLAIM_LENGTH, SECP256K1N,
+    SECP256R1N,
+};
 use alloy_primitives::{Address, U256, keccak256};
 
 /// Execution gas consumed by the secp256k1 verifier, excluding frame-entry access.
@@ -13,10 +16,11 @@ pub const SECP256K1_GAS: u64 = 3_000;
 /// Execution gas consumed by the P-256 verifier, excluding frame-entry access.
 pub const P256_GAS: u64 = 6_900;
 /// Execution gas consumed by the leanSPHINCS verifier, excluding frame-entry access.
-pub const LEANSPHINCS_GAS: u64 = 13_200;
+pub const LEANSPHINCS_GAS: u64 = 21_200;
 
-const _: () = assert!(lean_sphincs::SIGNATURE_BYTES == LEANSPHINCS_SIGNATURE_LENGTH);
-const _: () = assert!(lean_sphincs::PUBLIC_KEY_BYTES == 32 && lean_sphincs::MESSAGE_BYTES == 32);
+const _: () = assert!(lean_sphincs::SIG_SIZE == LEANSPHINCS_SIGNATURE_LENGTH);
+const _: () = assert!(lean_sphincs::PUB_KEY_SIZE == LEANSPHINCS_PUBLIC_KEY_LENGTH);
+const _: () = assert!(lean_sphincs::MESSAGE_LEN == 36);
 
 fn charge(gas: &mut GasTracker, cost: u64) -> Result<(), PrecompileError> {
     if gas.spend(cost).is_err() {
@@ -83,16 +87,31 @@ pub fn p256(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
     outcome(valid, gas)
 }
 
-/// Verifies exactly `pk[32] || msg[32] || signature[7740]` with the leanSPHINCS parameters.
-/// Verification borrows the signature and performs no account or storage access.
+/// Verifies `key[32] || msg[32] || pk[36] || signature[5646]` with leanVM beta.3.
+/// The key is `keccak256(pk)` and the signed message is `msg || 0x00000000`.
 pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
     charge(gas, LEANSPHINCS_GAS)?;
-    let valid = input.len() == 64 + LEANSPHINCS_SIGNATURE_LENGTH
-        && lean_sphincs::verify(
-            &lean_sphincs::B256::from_slice(&input[..32]),
-            &lean_sphincs::B256::from_slice(&input[32..64]),
-            &input[64..],
-        );
+    let valid = if let Ok(input) = <&[u8; PROOF_CLAIM_LENGTH
+         + LEANSPHINCS_PUBLIC_KEY_LENGTH
+         + LEANSPHINCS_SIGNATURE_LENGTH]>::try_from(input)
+    {
+        let pk = arrayref::array_ref![input, PROOF_CLAIM_LENGTH, LEANSPHINCS_PUBLIC_KEY_LENGTH];
+        let signature = arrayref::array_ref![
+            input,
+            PROOF_CLAIM_LENGTH + LEANSPHINCS_PUBLIC_KEY_LENGTH,
+            LEANSPHINCS_SIGNATURE_LENGTH
+        ];
+        let mut message = [0; lean_sphincs::MESSAGE_LEN];
+        message[..32].copy_from_slice(&input[32..PROOF_CLAIM_LENGTH]);
+        keccak256(pk).as_slice() == &input[..32]
+            && lean_sphincs::verify(
+                &lean_sphincs::LeanSphincsPublicKey::from_bytes(pk),
+                &message,
+                &lean_sphincs::LeanSphincsSignature::from_bytes(signature),
+            )
+    } else {
+        false
+    };
     outcome(valid, gas)
 }
 
