@@ -17,7 +17,7 @@ use crate::{
     registry::{FrameTransactionError, HandlerError, HandlerResult, TxHandler, TxRequest},
     version::GasId,
 };
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 use alloy_consensus::TxEip8141;
 use alloy_eips::{
     eip4844::{DATA_GAS_PER_BLOB, VERSIONED_HASH_VERSION_KZG},
@@ -621,6 +621,15 @@ fn skipped<T: EvmTypes>(
     rt.state_gas_used.push(0);
 }
 
+fn resolved_proof_input(data: &[u8], message: B256, signature_hash: B256) -> Cow<'_, [u8]> {
+    if !message.is_zero() {
+        return Cow::Borrowed(data);
+    }
+    let mut input = data.to_vec();
+    input[32..64].copy_from_slice(signature_hash.as_slice());
+    Cow::Owned(input)
+}
+
 /// Checks native claims before sender or nonce state is read during public-prefix validation.
 /// Successful results are reused only for the exact prepared payload, avoiding duplicate crypto.
 fn verify_native_proofs<T: EvmTypes>(
@@ -650,8 +659,7 @@ fn verify_native_proofs<T: EvmTypes>(
         if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
             continue;
         }
-        let mut input = frame.data.to_vec();
-        input[32..64].copy_from_slice(claim.resolved_message(hash).as_slice());
+        let input = resolved_proof_input(&frame.data, claim.msg, hash);
         frame_verifiers::verify(target, &input, &mut gas)
             .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
         verified |= 1u64 << index;
@@ -696,11 +704,10 @@ fn execute_frame<T: EvmTypes>(
                 };
                 gas.spend(cost)?;
             } else {
-                let mut input = frame.data.to_vec();
-                input[32..64].copy_from_slice(
-                    claim
-                        .resolved_message(host.frame_tx.as_ref().unwrap().signature_hash)
-                        .as_slice(),
+                let input = resolved_proof_input(
+                    &frame.data,
+                    claim.msg,
+                    host.frame_tx.as_ref().unwrap().signature_hash,
                 );
                 frame_verifiers::verify(target, &input, &mut gas)
                     .map_err(|_| InstrStop::PrecompileError)?;
@@ -776,13 +783,14 @@ fn execute_frame<T: EvmTypes>(
             code_address,
             input: if frame.mode == FrameMode::Proof {
                 let claim = frame.proof().ok_or(InstrStop::OpcodeNotFound)?;
-                let mut input = frame.data.to_vec();
-                input[32..64].copy_from_slice(
-                    claim
-                        .resolved_message(host.frame_tx.as_ref().unwrap().signature_hash)
-                        .as_slice(),
-                );
-                Bytes::from(input).into()
+                match resolved_proof_input(
+                    &frame.data,
+                    claim.msg,
+                    host.frame_tx.as_ref().unwrap().signature_hash,
+                ) {
+                    Cow::Borrowed(_) => frame.data.clone().into(),
+                    Cow::Owned(input) => Bytes::from(input).into(),
+                }
             } else {
                 frame.data.clone().into()
             },

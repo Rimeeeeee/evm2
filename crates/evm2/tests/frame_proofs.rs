@@ -139,15 +139,17 @@ fn pure_verifiers_reject_context_state_calls_and_unknown_extensions() {
 
 #[test]
 fn zero_message_is_resolved_for_the_verifier_without_mutating_the_encoded_claim() {
-    // Return failure unless CALLDATALOAD(32) is nonzero.
-    let code = [0x60, 32, 0x35, 0x15, 0x60, 8, 0x57, 0x00, 0x5b, 0x5f, 0x5f, 0xfd];
-    let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
-    let mut evm = common::evm(db);
-    let tx =
-        payload(vec![proof(VERIFIER, B256::ZERO, &[], 10000), frame(FrameMode::Verify, SENDER)]);
-    let encoded = tx.frames[0].data.clone();
-    assert!(evm.transact(&recovered(tx.clone())).is_ok());
-    assert_eq!(tx.frames[0].data, encoded);
+    for message in [B256::ZERO, B256::repeat_byte(3)] {
+        // Return failure unless CALLDATALOAD(32) is nonzero.
+        let code = [0x60, 32, 0x35, 0x15, 0x60, 8, 0x57, 0x00, 0x5b, 0x5f, 0x5f, 0xfd];
+        let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
+        let mut evm = common::evm(db);
+        let tx =
+            payload(vec![proof(VERIFIER, message, &[], 10000), frame(FrameMode::Verify, SENDER)]);
+        let encoded = tx.frames[0].data.clone();
+        assert!(evm.transact(&recovered(tx.clone())).is_ok());
+        assert_eq!(tx.frames[0].data, encoded);
+    }
 }
 
 #[test]
