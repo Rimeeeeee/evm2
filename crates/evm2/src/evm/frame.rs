@@ -15,7 +15,7 @@ use alloc::{sync::Arc, vec::Vec};
 use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
-    eip8141::{FrameMode, FrameStatus, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR},
+    eip8141::{FrameMode, FrameStatus, PROOF_CLAIM_LENGTH, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR},
 };
 use alloy_primitives::{
     Address, B256, Bytes, KECCAK256_EMPTY, U256,
@@ -138,7 +138,11 @@ impl FrameTransactionRuntime {
             1 => U256::from(f.limits.execution),
             2 => U256::from(u8::from(f.mode)),
             3 => U256::from(f.flags),
-            4 => U256::from(f.data.len()),
+            // A proof frame's input is its claim followed by its proof, see <https://github.com/ethereum/EIPs/blob/f3d69cfabc2c65607c8d8dd6847bf38418073f4b/EIPS/eip-8141.md#L975>.
+            4 => U256::from(
+                f.proof()
+                    .map_or(f.data.len(), |claim| PROOF_CLAIM_LENGTH + claim.proof_len as usize),
+            ),
             5 if index < self.current_frame_index => {
                 U256::from(u8::from(*self.statuses.get(index)?))
             }
@@ -634,10 +638,10 @@ mod tests {
         let hash = B256::repeat_byte(2);
         let verifier = alloy_eips::eip8141::SECP256K1_VERIFIER;
         let mut data = key.to_vec();
-        data.extend_from_slice(&[0; 32]);
+        data.extend_from_slice(&[0; 32 + 4]);
         let proof = Frame {
             mode: FrameMode::Proof,
-            target: verifier.into(),
+            target: verifier,
             data: data.into(),
             ..Default::default()
         };
@@ -658,6 +662,22 @@ mod tests {
         assert_eq!(runtime.has_claim(verifier | (U256::ONE << 160), key, hash), U256::ZERO);
         assert_eq!(runtime.has_claim(verifier, key + U256::ONE, hash), U256::ZERO);
         assert_eq!(runtime.tx_param(U256::from(11), 77), Some(U256::from(77)));
+    }
+
+    #[test]
+    fn proof_frame_data_length_counts_the_claim_and_proof() {
+        let mut data = B256::repeat_byte(1).to_vec();
+        data.extend_from_slice(&[0; 32]);
+        data.extend_from_slice(&65u32.to_be_bytes());
+        let proof = Frame { mode: FrameMode::Proof, data: data.into(), ..Default::default() };
+        let body = Frame { data: alloc::vec![7; 3].into(), ..Default::default() };
+        let runtime = FrameTransactionRuntime::new(
+            Arc::new(TxEip8141 { frames: alloc::vec![proof, body], ..Default::default() }),
+            B256::ZERO,
+            U256::ZERO,
+        );
+        assert_eq!(runtime.param(U256::ZERO, U256::from(4)), Some(U256::from(64 + 65)));
+        assert_eq!(runtime.param(U256::ONE, U256::from(4)), Some(U256::from(3)));
     }
 
     #[test]

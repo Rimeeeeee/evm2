@@ -24,7 +24,7 @@ pub(crate) const APPROVE_BOTH: &[u8] = &[0x60, 3, 0x5f, 0x5f, 0xaa];
 pub(crate) fn frame(mode: FrameMode, target: Address) -> Frame {
     Frame {
         mode,
-        target: target.into(),
+        target,
         flags: if mode == FrameMode::Verify { 3 } else { 0 },
         limits: FrameLimits { execution: 100_000, state: 300_000 },
         ..Default::default()
@@ -35,10 +35,19 @@ pub(crate) fn payload(frames: Vec<Frame>) -> TxEip8141 {
     TxEip8141 {
         chain_id: 1,
         sender: SENDER,
-        nonce_keys: Some(vec![]),
+        proofs: zeroed_proofs(&frames),
         frames,
         ..Default::default()
     }
+}
+
+// Returns zero-filled proofs of the lengths the proof frames commit to.
+pub(crate) fn zeroed_proofs(frames: &[Frame]) -> Vec<Bytes> {
+    frames
+        .iter()
+        .filter_map(Frame::proof)
+        .map(|claim| vec![0; claim.proof_len as usize].into())
+        .collect()
 }
 
 pub(crate) const fn recovered(tx: TxEip8141) -> Recovered<TxEnvelope> {
@@ -149,13 +158,11 @@ pub(crate) fn assert_validation_error(
 }
 
 /// Constructs a proof with a fixed claim prefix and a borrowed witness copied into wire data.
-pub(crate) fn proof(target: Address, key: B256, msg: B256, witness: &[u8]) -> Frame {
-    let mut data = key.to_vec();
-    data.extend_from_slice(msg.as_slice());
-    data.extend_from_slice(witness);
+pub(crate) fn proof(target: Address, key: B256, msg: B256, proof_len: u32) -> Frame {
+    let data = [key.as_slice(), msg.as_slice(), &proof_len.to_be_bytes()].concat();
     Frame {
         mode: FrameMode::Proof,
-        target: target.into(),
+        target,
         data: data.into(),
         limits: FrameLimits {
             execution: if target == alloy_eips::eip8141::LEANSPHINCS_VERIFIER {

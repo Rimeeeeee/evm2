@@ -363,7 +363,6 @@ fn block_execution_preserves_frame_receipt_payload() {
     let tx = TxEip8141 {
         chain_id: 1,
         sender: SENDER,
-        nonce_keys: Some(vec![]),
         frames: vec![Frame {
             mode: FrameMode::Verify,
             flags: 3,

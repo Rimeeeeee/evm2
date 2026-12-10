@@ -4,7 +4,7 @@ mod common;
 
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{EXPIRY_DATA_LENGTH, EXPIRY_VERIFIER, Frame, FrameLimits, FrameMode};
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use common::{BODY, FailingDatabase, SENDER, recovered};
 use evm2::{
     BaseEvmTypes, Evm, EvmFeatures, ExecutionConfig, Precompiles, SpecId, Version,
@@ -196,17 +196,17 @@ fn malformed_frame_structure_and_nonce_schemas_are_rejected_without_reads() {
         ),
         (
             "17 nonce keys",
-            |tx| tx.nonce_keys = Some((1..=17).map(U256::from).collect()),
+            |tx| tx.nonce_keys = (1..=17).map(U256::from).collect(),
             FrameTransactionError::NoncePayloadMismatch,
         ),
         (
             "duplicate keys",
-            |tx| tx.nonce_keys = Some(vec![U256::from(1), U256::from(1)]),
+            |tx| tx.nonce_keys = vec![U256::from(1), U256::from(1)],
             FrameTransactionError::NoncePayloadMismatch,
         ),
         (
             "descending keys",
-            |tx| tx.nonce_keys = Some(vec![U256::from(2), U256::from(1)]),
+            |tx| tx.nonce_keys = vec![U256::from(2), U256::from(1)],
             FrameTransactionError::NoncePayloadMismatch,
         ),
     ];
@@ -239,13 +239,27 @@ fn malformed_frame_structure_and_nonce_schemas_are_rejected_without_reads() {
 }
 
 #[test]
+fn proof_count_and_lengths_are_validated_before_state_reads() {
+    let mut tx = payload();
+    tx.frames.insert(0, common::proof(BODY, B256::repeat_byte(1), B256::ZERO, 2));
+    for proofs in [vec![], vec![vec![0; 1].into()], vec![vec![0; 2].into(), Bytes::new()]] {
+        tx.proofs = proofs;
+        assert_static_error(
+            "proof count and lengths",
+            tx.clone(),
+            invalid(FrameTransactionError::InvalidProofFrame),
+        );
+    }
+}
+
+#[test]
 fn proof_structure_is_validated_before_account_or_nonce_reads() {
     for case in 0..6 {
         let mut tx = payload();
-        let mut proof = common::proof(BODY, B256::repeat_byte(1), B256::ZERO, &[]);
+        let mut proof = common::proof(BODY, B256::repeat_byte(1), B256::ZERO, 0);
         match case {
             0 => proof.data = vec![1; 63].into(),
-            1 => proof.data = vec![0; 64].into(),
+            1 => proof.data = vec![0; alloy_eips::eip8141::PROOF_DATA_LENGTH].into(),
             2 => proof.limits.state = 1,
             3 => proof.value = U256::ONE,
             4 => proof.flags = 8,
@@ -386,7 +400,7 @@ fn frame_transaction_state_gas_is_not_subject_to_the_legacy_total_cap() {
 fn competing_errors_follow_static_preparation_order_and_valid_payload_reaches_db() {
     let mut tx = payload();
     tx.frames.clear();
-    tx.nonce_keys = Some((1..=17).map(U256::from).collect());
+    tx.nonce_keys = (1..=17).map(U256::from).collect();
     assert_static_error(
         "nonce keys before frame count",
         tx,
@@ -394,14 +408,14 @@ fn competing_errors_follow_static_preparation_order_and_valid_payload_reaches_db
     );
     let mut tx = payload();
     tx.frames[1].flags = 0x80;
-    tx.nonce_keys = Some((1..=17).map(U256::from).collect());
+    tx.nonce_keys = (1..=17).map(U256::from).collect();
     assert_static_error(
         "nonce keys before structure",
         tx,
         invalid(FrameTransactionError::NoncePayloadMismatch),
     );
     let mut tx = payload();
-    tx.nonce_keys = Some((1..=17).map(U256::from).collect());
+    tx.nonce_keys = (1..=17).map(U256::from).collect();
     tx.nonce = u64::MAX;
     assert_static_error("sequence before reserved nonce payload", tx, HandlerError::NonceOverflow);
     let mut tx = payload();
@@ -464,13 +478,9 @@ fn activation_and_signature_placeholder_controls_do_not_relax_static_shape() {
     let mut tx = payload();
     tx.frames.insert(
         0,
-        common::proof(
-            alloy_eips::eip8141::SECP256K1_VERIFIER,
-            B256::repeat_byte(1),
-            B256::ZERO,
-            &[],
-        ),
+        common::proof(alloy_eips::eip8141::SECP256K1_VERIFIER, B256::repeat_byte(1), B256::ZERO, 0),
     );
+    tx.proofs = common::zeroed_proofs(&tx.frames);
     assert!(matches!(evm.validate_tx(&recovered(tx.clone())), Err(HandlerError::Database(_))));
     assert_eq!(reads.load(Ordering::Relaxed), 1);
     tx.frames[0].flags = 8;
@@ -577,7 +587,6 @@ fn frame_environment_errors_follow_validation_order() {
 
     let mut tx = payload();
     tx.nonce = u64::MAX;
-    tx.nonce_keys = None;
     assert_static_error("sequence before nonce schema", tx, HandlerError::NonceOverflow);
 
     let mut tx = payload();
@@ -689,7 +698,8 @@ fn invalid_native_claims_are_rejected_before_any_prefix_state_access() {
         alloy_eips::eip8141::LEANSPHINCS_VERIFIER,
     ] {
         let mut tx = payload();
-        tx.frames.insert(0, common::proof(target, B256::repeat_byte(1), B256::ZERO, &[0; 65]));
+        tx.frames.insert(0, common::proof(target, B256::repeat_byte(1), B256::ZERO, 65));
+        tx.proofs = common::zeroed_proofs(&tx.frames);
         let (mut evm, reads) = evm(Version::new(SpecId::BOGOTA), BlockEnvExt::default());
         assert_eq!(
             evm.validate_frame_prefix(&recovered(tx), 2).unwrap_err(),

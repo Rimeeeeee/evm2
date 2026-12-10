@@ -17,17 +17,16 @@ use crate::{
     registry::{FrameTransactionError, HandlerError, HandlerResult, TxHandler, TxRequest},
     version::GasId,
 };
-use alloc::{borrow::Cow, sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec::Vec};
 use alloy_consensus::TxEip8141;
 use alloy_eips::{
     eip4844::{DATA_GAS_PER_BLOB, VERSIONED_HASH_VERSION_KZG},
     eip8141::{
         ENTRY_POINT, FRAME_TX_INTRINSIC_COST, FRAME_TX_PER_FRAME_COST, Frame, FrameGasUsed,
-        FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES,
+        FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES, PROOF_CLAIM_LENGTH, ProofClaim, ssz::Ssz,
     },
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
-use alloy_rlp::Encodable;
 use core::marker::PhantomData;
 use derive_where::derive_where;
 
@@ -123,7 +122,7 @@ impl FrameGas {
         )?;
         let mut fields = tx.frames.iter().map(|frame| {
             if frame.mode == FrameMode::Proof {
-                &frame.data[..frame.data.len().min(64)]
+                &frame.data[..frame.data.len().min(PROOF_CLAIM_LENGTH)]
             } else {
                 frame.data.as_ref()
             }
@@ -134,24 +133,23 @@ impl FrameGas {
                 .ok_or(invalid(FrameTransactionError::GasLimitOverflow))?;
             sum(tokens, data_tokens)
         })?;
-        // Proof contents are elided even for explicit messages; their price depends only on length.
-        let elided_tokens = tx
-            .frames
-            .iter()
-            .filter(|frame| frame.mode == FrameMode::Proof)
-            .try_fold(0, |total, frame| {
+        // Proof contents are elided even for explicit messages; their price depends only on the
+        // length the claim commits to, not its 4 length bytes, see <https://github.com/ethereum/EIPs/blob/f3d69cfabc2c65607c8d8dd6847bf38418073f4b/EIPS/eip-8141.md#L591-L597>.
+        let elided_tokens =
+            tx.frames.iter().filter_map(Frame::proof).try_fold(0, |total, claim| {
                 sum(
                     total,
-                    mul(
-                        frame.data.len().saturating_sub(64) as u64,
-                        gp.get(GasId::TxTokenNonZeroByteMultiplier),
-                    )?,
+                    mul(claim.proof_len.into(), gp.get(GasId::TxTokenNonZeroByteMultiplier))?,
                 )
             })?;
         let tokens = sum(tokens, elided_tokens)?;
         let intrinsic = sum(base, mul(tokens, gp.get(GasId::TxTokenCost))?)?;
-        let encoded_bytes =
-            tx.frames.iter().try_fold(0, |bytes, frame| sum(bytes, frame.length() as u64))?;
+        // The floor prices every encoded frame byte, counting a proof frame's proof beside it, see
+        // <https://github.com/ethereum/EIPs/blob/4ac9c0fd0/EIPS/eip-8141.md#L557-L559>.
+        let encoded_bytes = tx.frames.iter().try_fold(0, |bytes, frame| {
+            let proof_len = frame.proof().map_or(0, |claim| claim.proof_len.into());
+            sum(sum(bytes, frame.ssz_len() as u64)?, proof_len)
+        })?;
         let floor_per_byte =
             mul(gp.get(GasId::TxFloorZeroByteMultiplier), gp.get(GasId::TxFloorCostPerToken))?;
         let floor = sum(FRAME_TX_INTRINSIC_COST, mul(encoded_bytes, floor_per_byte)?)?;
@@ -233,7 +231,7 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         return Err(HandlerError::NonceOverflow);
     }
     // The v3 envelope reserves an empty list, including in custom EVM configurations.
-    if tx.nonce_keys.as_ref().is_some_and(|keys| !keys.is_empty()) {
+    if !tx.nonce_keys.is_empty() {
         return Err(invalid(FrameTransactionError::NoncePayloadMismatch));
     }
     if tx.frames.is_empty() || tx.frames.len() > MAX_FRAMES {
@@ -352,8 +350,17 @@ fn validate_structure(tx: &TxEip8141) -> HandlerResult<()> {
     if tx.frames.iter().any(Frame::has_reserved_flags) {
         return Err(invalid(FrameTransactionError::ReservedFrameFlag));
     }
-    alloy_eips::eip8141::validate_proof_prefix(&tx.frames)
+    let proof_frames = alloy_eips::eip8141::validate_proof_prefix(&tx.frames)
         .map_err(|_| invalid(FrameTransactionError::InvalidProofFrame))?;
+    // Each proof frame has one proof, of the length its claim commits to, see <https://github.com/ethereum/EIPs/blob/f3d69cfabc2c65607c8d8dd6847bf38418073f4b/EIPS/eip-8141.md#L201> and
+    // <https://github.com/ethereum/EIPs/blob/f3d69cfabc2c65607c8d8dd6847bf38418073f4b/EIPS/eip-8141.md#L219>.
+    if tx.proofs.len() != proof_frames
+        || tx.frames.iter().zip(&tx.proofs).any(|(frame, proof)| {
+            frame.proof().is_none_or(|claim| u32::try_from(proof.len()) != Ok(claim.proof_len))
+        })
+    {
+        return Err(invalid(FrameTransactionError::InvalidProofFrame));
+    }
     if alloy_eips::eip8141::has_unapprovable_sender(&tx.frames) {
         return Err(invalid(FrameTransactionError::SenderNotApproved));
     }
@@ -448,8 +455,15 @@ fn execute_frames<T: EvmTypes>(
         host.tx_env_mut().origin =
             if frame.mode == FrameMode::Sender { tx.sender } else { ENTRY_POINT };
         host.inspect_frame(|inspector, host| inspector.frame_start(i, frame, host));
-        let (stop, execution, state_used, refund, output) =
-            execute_frame(host, tx, frame, prepared.verified_native_proofs & (1u64 << i) != 0)?;
+        // Proof frames lead the frames, so a frame's proof shares its index.
+        let proof = tx.proofs.get(i).map_or(&[][..], |proof| proof.as_ref());
+        let (stop, execution, state_used, refund, output) = execute_frame(
+            host,
+            tx,
+            frame,
+            proof,
+            prepared.verified_native_proofs & (1u64 << i) != 0,
+        )?;
         stops[i] = stop;
         // Pure frames cannot mutate state. Always discard their access-set touches so they
         // warm no account for subsequent frames, including after successful verification.
@@ -625,13 +639,11 @@ fn skipped<T: EvmTypes>(
     rt.state_gas_used.push(0);
 }
 
-fn resolved_proof_input(data: &[u8], message: B256, signature_hash: B256) -> Cow<'_, [u8]> {
-    if !message.is_zero() {
-        return Cow::Borrowed(data);
-    }
-    let mut input = data.to_vec();
-    input[32..64].copy_from_slice(signature_hash.as_slice());
-    Cow::Owned(input)
+// Assembles a proof frame's verifier input `key || msg || proof`, with a zero message resolved to
+// the signature hash, see <https://github.com/ethereum/EIPs/blob/f3d69cfabc2c65607c8d8dd6847bf38418073f4b/EIPS/eip-8141.md#L540>.
+fn proof_input(claim: ProofClaim, proof: &[u8], signature_hash: B256) -> Vec<u8> {
+    let msg = claim.resolved_message(signature_hash);
+    [claim.key.as_slice(), msg.as_slice(), proof].concat()
 }
 
 /// Checks native claims before sender or nonce state is read during public-prefix validation.
@@ -660,10 +672,11 @@ fn verify_native_proofs<T: EvmTypes>(
         gas.spend(host.version().gas_params.get(GasId::WarmStorageReadCost))
             .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
         let claim = frame.proof().ok_or(invalid(FrameTransactionError::InvalidProofFrame))?;
-        if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
+        let proof = &tx.proofs[index];
+        if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && proof.is_empty() {
             continue;
         }
-        let input = resolved_proof_input(&frame.data, claim.msg, hash);
+        let input = proof_input(claim, proof, hash);
         frame_verifiers::verify(target, &input, &mut gas)
             .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
         verified |= 1u64 << index;
@@ -676,6 +689,7 @@ fn execute_frame<T: EvmTypes>(
     host: &mut Evm<'_, T>,
     tx: &TxEip8141,
     frame: &Frame,
+    proof: &[u8],
     native_proof_verified: bool,
 ) -> HandlerResult<(InstrStop, u64, u64, i64, Bytes)> {
     if native_proof_verified {
@@ -700,7 +714,7 @@ fn execute_frame<T: EvmTypes>(
         if frame.mode == FrameMode::Proof && native {
             gas.spend(warm)?;
             let claim = frame.proof().ok_or(InstrStop::OpcodeNotFound)?;
-            if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
+            if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && proof.is_empty() {
                 let cost = match target {
                     alloy_eips::eip8141::SECP256K1_VERIFIER => frame_verifiers::SECP256K1_GAS,
                     alloy_eips::eip8141::P256_VERIFIER => frame_verifiers::P256_GAS,
@@ -708,11 +722,8 @@ fn execute_frame<T: EvmTypes>(
                 };
                 gas.spend(cost)?;
             } else {
-                let input = resolved_proof_input(
-                    &frame.data,
-                    claim.msg,
-                    host.frame_tx.as_ref().unwrap().signature_hash,
-                );
+                let input =
+                    proof_input(claim, proof, host.frame_tx.as_ref().unwrap().signature_hash);
                 frame_verifiers::verify(target, &input, &mut gas)
                     .map_err(|_| InstrStop::PrecompileError)?;
             }
@@ -787,14 +798,12 @@ fn execute_frame<T: EvmTypes>(
             code_address,
             input: if frame.mode == FrameMode::Proof {
                 let claim = frame.proof().ok_or(InstrStop::OpcodeNotFound)?;
-                match resolved_proof_input(
-                    &frame.data,
-                    claim.msg,
+                Bytes::from(proof_input(
+                    claim,
+                    proof,
                     host.frame_tx.as_ref().unwrap().signature_hash,
-                ) {
-                    Cow::Borrowed(_) => frame.data.clone().into(),
-                    Cow::Owned(input) => Bytes::from(input).into(),
-                }
+                ))
+                .into()
             } else {
                 frame.data.clone().into()
             },

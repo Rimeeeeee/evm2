@@ -145,20 +145,12 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     let sender = Address::from_raw_public_key(&public.as_bytes()[1..]);
     let verify = frame(FrameMode::Verify, sender);
     let mut tx = payload(vec![
-        common::proof(
-            alloy_eips::eip8141::SECP256K1_VERIFIER,
-            sender.into_word(),
-            B256::ZERO,
-            &[0; 65],
-        ),
+        common::proof(alloy_eips::eip8141::SECP256K1_VERIFIER, sender.into_word(), B256::ZERO, 65),
         verify,
     ]);
     tx.sender = sender;
     let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
-    let mut data = tx.frames[0].data.to_vec();
-    data[64] = recovery.to_byte();
-    data[65..].copy_from_slice(signature.to_bytes().as_slice());
-    tx.frames[0].data = data.into();
+    tx.proofs[0] = [&[recovery.to_byte()][..], signature.to_bytes().as_slice()].concat().into();
     let mut evm = evm(&[], &[]);
     evm.overlay_db_mut().insert_account_info(
         &sender,
@@ -173,10 +165,7 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
         HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed)
     );
     let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
-    let mut data = tx.frames[0].data.to_vec();
-    data[64] = recovery.to_byte();
-    data[65..].copy_from_slice(signature.to_bytes().as_slice());
-    tx.frames[0].data = data.into();
+    tx.proofs[0] = [&[recovery.to_byte()][..], signature.to_bytes().as_slice()].concat().into();
     assert_eq!(
         evm.transact(&recovered(tx)).unwrap_err(),
         HandlerError::InvalidFrameTransaction(FrameTransactionError::VerifyFrameFailed)
@@ -191,9 +180,6 @@ fn intrinsic_reservation_matches_locked_shared_schedule() {
     version.gas_params.set(evm2::version::GasId::TxTokenCost, 1);
     version.gas_params.set(evm2::version::GasId::TxFloorCostPerToken, 16);
     version.gas_params.set(evm2::version::GasId::TxFloorZeroByteMultiplier, 4);
-    let mut omitted = tx.clone();
-    omitted.nonce_keys = None;
-    assert_eq!(FrameGas::calculate(&tx, &version), FrameGas::calculate(&omitted, &version));
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     assert_eq!(
         gas.intrinsic,
@@ -608,16 +594,16 @@ fn elided_witness_hash_and_intrinsic_commit_to_length_instead_of_contents() {
     let multiplier = version.gas_params.get(GasId::TxTokenNonZeroByteMultiplier);
     for len in [0, 1, 55, 56, 64, 128, 256, 7740] {
         let zero = payload(vec![
-            common::proof(BODY, B256::repeat_byte(1), B256::ZERO, &vec![0; len]),
+            common::proof(BODY, B256::repeat_byte(1), B256::ZERO, len),
             frame(FrameMode::Verify, SENDER),
         ]);
         let mut nonzero = zero.clone();
-        nonzero.frames[0] = common::proof(BODY, B256::repeat_byte(1), B256::ZERO, &vec![0xff; len]);
+        nonzero.proofs[0] = vec![0xff; len as usize].into();
         let gas = FrameGas::calculate(&zero, version).unwrap();
         assert_eq!(FrameGas::calculate(&nonzero, version).unwrap(), gas);
         assert_eq!(nonzero.signature_hash(), zero.signature_hash());
-        nonzero.frames[0] =
-            common::proof(BODY, B256::repeat_byte(1), B256::ZERO, &vec![0xff; len + 1]);
+        nonzero.frames[0] = common::proof(BODY, B256::repeat_byte(1), B256::ZERO, len + 1);
+        nonzero.proofs[0] = vec![0xff; len as usize + 1].into();
         assert_ne!(nonzero.signature_hash(), zero.signature_hash());
         let extended = FrameGas::calculate(&nonzero, version).unwrap();
         assert_eq!(
@@ -649,7 +635,6 @@ fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowi
                 frame(FrameMode::Default, BODY),
                 frame(FrameMode::Default, BODY),
             ]);
-            tx.nonce_keys = Some(vec![]);
             if blobs {
                 tx.blob_versioned_hashes.push(B256::repeat_byte(1));
             }

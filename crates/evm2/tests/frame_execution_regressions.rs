@@ -611,10 +611,7 @@ mod sequences {
                     }
                     frames.push(f);
                 }
-                let tx = common::recovered(TxEip8141 {
-                    nonce_keys: Some(vec![]),
-                    ..common::payload(frames)
-                });
+                let tx = common::recovered(TxEip8141 { ..common::payload(frames) });
                 let mut plain_evm = evm();
                 let plain = plain_evm
                     .transact(&tx)
