@@ -157,15 +157,18 @@ fn proof_data_is_hidden_even_for_zero_length_copy() {
 }
 
 #[test]
-fn proof_contracts_bypass_the_configured_compiled_runner() {
-    let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
-    let mut evm = common::evm(db);
-    let calls = Arc::new(AtomicUsize::new(0));
-    evm.set_interpreter_runner(common::CountingRunner(calls.clone()));
-    let tx =
-        payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]);
-    assert!(evm.transact(&recovered(tx)).is_ok());
-    assert_eq!(calls.load(Ordering::Relaxed), 1, "only VERIFY may enter the compiled runner");
+fn proof_runner_requires_statically_pure_code() {
+    // VERIFY visits the runner in both cases. An unreachable ADDRESS rules out the proof fast path.
+    for (code, expected_calls) in [(&[0x00][..], 2), (&[0x00, 0x30][..], 1)] {
+        let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code)]);
+        let mut evm = common::evm(db);
+        let calls = Arc::new(AtomicUsize::new(0));
+        evm.set_interpreter_runner(common::CountingRunner(calls.clone()));
+        let tx =
+            payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]);
+        assert!(evm.transact(&recovered(tx)).is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls, "verifier {code:x?}");
+    }
 }
 
 #[test]
