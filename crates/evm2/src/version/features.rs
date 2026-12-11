@@ -257,7 +257,8 @@ evm_features! {
     ///
     /// Default: on since Bogota
     EIP8141,
-    /// Simulation-only allowance for omitted proofs targeting the three protocol verifiers.
+    /// Simulation-only allowance for empty frame proofs: protocol verifiers skip verification and
+    /// charge their gas, and contract verifiers receive the input without a proof.
     ///
     /// Default: off
     FRAME_PROOF_PLACEHOLDERS,
