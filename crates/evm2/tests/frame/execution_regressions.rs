@@ -1,9 +1,8 @@
 //! Frame execution matrices, generated rollback sequences, and custom host integration.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::TxEip8141;
-use alloy_eips::eip8141::{Frame, FrameMode, FrameReceipt, FrameStatus};
+use alloy_eips::eip8141::{Frame, FrameMode, FrameReceipt, FrameStatus, ssz::Ssz};
 use alloy_primitives::{Address, B256, Bytes, Log, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame};
 use evm2::{
@@ -456,8 +455,7 @@ fn assert_native_case(case: &Case, result: &Outcome) {
         + 475 * case.tx.frames.len() as u64
         + 6_000 * u64::from(!case.tx.frames.iter().all(|frame| frame.value.is_zero()));
     let intrinsic = base + 4 * tokens;
-    let encoded_bytes =
-        case.tx.frames.iter().map(|frame| alloy_rlp::encode(frame).len() as u64).sum::<u64>();
+    let encoded_bytes = case.tx.frames.iter().map(|frame| frame.ssz_len() as u64).sum::<u64>();
     let floor = 12_000 + 64 * encoded_bytes;
     let expected_state = state.iter().sum::<u64>();
     let expected_execution = intrinsic + executions.iter().sum::<u64>();
@@ -611,10 +609,7 @@ mod sequences {
                     }
                     frames.push(f);
                 }
-                let tx = common::recovered(TxEip8141 {
-                    nonce_keys: Some(vec![]),
-                    ..common::payload(frames)
-                });
+                let tx = common::recovered(TxEip8141 { ..common::payload(frames) });
                 let mut plain_evm = evm();
                 let plain = plain_evm
                     .transact(&tx)

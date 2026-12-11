@@ -52,7 +52,7 @@ dependencies = [
 [[package]]
 name = "alloy-consensus"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
@@ -79,7 +79,7 @@ dependencies = [
 [[package]]
 name = "alloy-consensus-any"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -137,7 +137,7 @@ dependencies = [
 [[package]]
 name = "alloy-eip7928"
 version = "0.4.13"
-source = "git+https://github.com/Rimeeeeee/eips?rev=2e741f0c8a9e78473ae01a1202a81015f1ccd118#2e741f0c8a9e78473ae01a1202a81015f1ccd118"
+source = "git+https://github.com/lean-apple/alloy-eips?rev=5b0e2504c2979f27c9d7187d2ab19497157cdaec#5b0e2504c2979f27c9d7187d2ab19497157cdaec"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -151,20 +151,20 @@ dependencies = [
 [[package]]
 name = "alloy-eip8141"
 version = "0.2.0"
-source = "git+https://github.com/Rimeeeeee/eips?rev=2e741f0c8a9e78473ae01a1202a81015f1ccd118#2e741f0c8a9e78473ae01a1202a81015f1ccd118"
+source = "git+https://github.com/lean-apple/alloy-eips?rev=5b0e2504c2979f27c9d7187d2ab19497157cdaec#5b0e2504c2979f27c9d7187d2ab19497157cdaec"
 dependencies = [
  "alloy-primitives",
- "alloy-rlp",
  "arbitrary",
  "borsh",
  "serde",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "alloy-eips"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-eip2124",
  "alloy-eip2930",
@@ -215,7 +215,7 @@ dependencies = [
 [[package]]
 name = "alloy-json-rpc"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -229,7 +229,7 @@ dependencies = [
 [[package]]
 name = "alloy-network"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-consensus",
  "alloy-consensus-any",
@@ -254,7 +254,7 @@ dependencies = [
 [[package]]
 name = "alloy-network-primitives"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -297,7 +297,7 @@ dependencies = [
 [[package]]
 name = "alloy-provider"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-chains",
  "alloy-consensus",
@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "alloy-rpc-client"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-json-rpc",
  "alloy-primitives",
@@ -382,7 +382,7 @@ dependencies = [
 [[package]]
 name = "alloy-rpc-types-any"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-consensus-any",
  "alloy-network-primitives",
@@ -396,7 +396,7 @@ dependencies = [
 [[package]]
 name = "alloy-rpc-types-debug"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -408,7 +408,7 @@ dependencies = [
 [[package]]
 name = "alloy-rpc-types-eth"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-consensus",
  "alloy-consensus-any",
@@ -419,7 +419,7 @@ dependencies = [
  "alloy-serde",
  "alloy-sol-types",
  "alloy-trie",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -429,7 +429,7 @@ dependencies = [
 [[package]]
 name = "alloy-rpc-types-trace"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-primitives",
  "alloy-rpc-types-eth",
@@ -443,7 +443,7 @@ dependencies = [
 [[package]]
 name = "alloy-serde"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-primitives",
  "arbitrary",
@@ -454,7 +454,7 @@ dependencies = [
 [[package]]
 name = "alloy-signer"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -538,7 +538,7 @@ dependencies = [
 [[package]]
 name = "alloy-transport"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-json-rpc",
  "auto_impl",
@@ -561,11 +561,11 @@ dependencies = [
 [[package]]
 name = "alloy-transport-http"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "alloy-json-rpc",
  "alloy-transport",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "reqwest",
  "serde_json",
  "tower",
@@ -597,7 +597,7 @@ dependencies = [
 [[package]]
 name = "alloy-tx-macros"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
@@ -2539,7 +2539,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2577,7 +2577,6 @@ dependencies = [
  "alloy-eips",
  "alloy-hardforks",
  "alloy-primitives",
- "alloy-rlp",
  "ark-bls12-381",
  "ark-bn254",
  "ark-ec",
@@ -3620,7 +3619,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4099,7 +4098,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4784,7 +4783,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5468,7 +5467,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5525,7 +5524,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6237,7 +6236,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6897,7 +6896,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7286,14 +7285,14 @@ dependencies = [
 [[patch.unused]]
 name = "alloy-contract"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 
 [[patch.unused]]
 name = "alloy-genesis"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"
 
 [[patch.unused]]
 name = "alloy-pubsub"
 version = "2.8.0"
-source = "git+https://github.com/Rimeeeeee/alloy?rev=516b13121de902fb1df509d9ea0edaa67642fde0#516b13121de902fb1df509d9ea0edaa67642fde0"
+source = "git+https://github.com/lean-apple/alloy?rev=4360b7a686163e7b138ad9d3b2b1adba27577f38#4360b7a686163e7b138ad9d3b2b1adba27577f38"

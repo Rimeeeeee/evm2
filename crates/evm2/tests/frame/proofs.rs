@@ -1,7 +1,6 @@
 //! PROOF-frame verification, purity, isolation, and introspection regressions.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::{TxLegacy, transaction::Recovered};
 use alloy_eips::eip8141::{
     Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER,
@@ -25,16 +24,10 @@ use std::sync::{
 
 const VERIFIER: Address = Address::with_last_byte(0xc1);
 
-fn proof(target: Address, msg: B256, witness: &[u8], gas: u64) -> Frame {
-    let mut data = B256::repeat_byte(1).to_vec();
-    data.extend_from_slice(msg.as_slice());
-    data.extend_from_slice(witness);
+fn proof(target: Address, msg: B256, gas: u64) -> Frame {
     Frame {
-        mode: FrameMode::Proof,
-        target: target.into(),
-        data: data.into(),
         limits: FrameLimits { execution: gas, state: 0 },
-        ..Default::default()
+        ..common::proof(target, B256::repeat_byte(1), msg, 0)
     }
 }
 
@@ -102,7 +95,7 @@ fn contract_verification_is_charged_in_full_and_does_not_warm_the_body_target() 
     let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
     let mut evm = common::evm(db);
     let tx = payload(vec![
-        proof(VERIFIER, B256::ZERO, &[], 4000),
+        proof(VERIFIER, B256::ZERO, 4000),
         frame(FrameMode::Verify, SENDER),
         frame(FrameMode::Sender, VERIFIER),
     ]);
@@ -125,10 +118,8 @@ fn pure_verifiers_reject_context_state_calls_and_unknown_extensions() {
         code.extend_from_slice(&[opcode, 0x00]);
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
-        let tx = payload(vec![
-            proof(VERIFIER, B256::ZERO, &[], 10000),
-            frame(FrameMode::Verify, SENDER),
-        ]);
+        let tx =
+            payload(vec![proof(VERIFIER, B256::ZERO, 10000), frame(FrameMode::Verify, SENDER)]);
         assert_eq!(
             evm.transact(&recovered(tx)).unwrap_err(),
             HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed),
@@ -144,8 +135,7 @@ fn zero_message_is_resolved_for_the_verifier_without_mutating_the_encoded_claim(
         let code = [0x60, 32, 0x35, 0x15, 0x60, 8, 0x57, 0x00, 0x5b, 0x5f, 0x5f, 0xfd];
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
-        let tx =
-            payload(vec![proof(VERIFIER, message, &[], 10000), frame(FrameMode::Verify, SENDER)]);
+        let tx = payload(vec![proof(VERIFIER, message, 10000), frame(FrameMode::Verify, SENDER)]);
         let encoded = tx.frames[0].data.clone();
         assert!(evm.transact(&recovered(tx.clone())).is_ok());
         assert_eq!(tx.frames[0].data, encoded);
@@ -158,8 +148,7 @@ fn proof_data_is_hidden_even_for_zero_length_copy() {
     let read = [0x5f, 0x5f, 0x5f, 0x5f, 0xb2, 0x60, 3, 0x5f, 0x5f, 0xaa];
     let db = common::database([(SENDER, read.as_slice()), (VERIFIER, &[0x00][..])]);
     let mut evm = common::evm(db);
-    let tx =
-        payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]);
+    let tx = payload(vec![proof(VERIFIER, B256::ZERO, 4000), frame(FrameMode::Verify, SENDER)]);
     assert_eq!(
         evm.transact(&recovered(tx)).unwrap_err(),
         HandlerError::InvalidFrameTransaction(FrameTransactionError::VerifyFrameFailed)
@@ -174,8 +163,7 @@ fn proof_runner_requires_statically_pure_code() {
         let mut evm = common::evm(db);
         let calls = Arc::new(AtomicUsize::new(0));
         evm.set_interpreter_runner(common::CountingRunner(calls.clone()));
-        let tx =
-            payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]);
+        let tx = payload(vec![proof(VERIFIER, B256::ZERO, 4000), frame(FrameMode::Verify, SENDER)]);
         assert!(evm.transact(&recovered(tx)).is_ok());
         assert_eq!(calls.load(Ordering::Relaxed), expected_calls, "verifier {code:x?}");
     }
@@ -188,10 +176,8 @@ fn pure_staticcall_only_accepts_active_pure_precompiles() {
         let code = [0x5f, 0x5f, 0x5f, 0x5f, 0x60, target, 0x61, 0x03, 0xe8, 0xfa, 0x50, 0x00];
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
-        let tx = payload(vec![
-            proof(VERIFIER, B256::ZERO, &[], 10000),
-            frame(FrameMode::Verify, SENDER),
-        ]);
+        let tx =
+            payload(vec![proof(VERIFIER, B256::ZERO, 10000), frame(FrameMode::Verify, SENDER)]);
         assert_eq!(evm.transact(&recovered(tx)).is_ok(), valid, "target {target:#x}");
     }
 }
@@ -201,10 +187,8 @@ fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
     for code in [vec![], [vec![0xef, 0x01, 0x00], vec![0; 20]].concat()] {
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
-        let tx = payload(vec![
-            proof(VERIFIER, B256::ZERO, &[], 10000),
-            frame(FrameMode::Verify, SENDER),
-        ]);
+        let tx =
+            payload(vec![proof(VERIFIER, B256::ZERO, 10000), frame(FrameMode::Verify, SENDER)]);
         assert_eq!(
             evm.transact(&recovered(tx)).unwrap_err(),
             HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed)
@@ -214,7 +198,7 @@ fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
         let db = common::database([(SENDER, APPROVE_BOTH)]);
         let mut evm = common::evm(db);
         let tx = payload(vec![
-            proof(Address::with_last_byte(target), B256::ZERO, &[], 10000),
+            proof(Address::with_last_byte(target), B256::ZERO, 10000),
             frame(FrameMode::Verify, SENDER),
         ]);
         assert_eq!(
@@ -230,21 +214,22 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
         let message = if implicit_message { B256::ZERO } else { B256::repeat_byte(3) };
         let input = leansphincs_input(message);
         let budget = frame_verifiers::LEANSPHINCS_GAS + 1000;
+        let (claim, witness) = input.split_at(64);
         let claim = Frame {
             mode: FrameMode::Proof,
-            target: LEANSPHINCS_VERIFIER.into(),
-            data: input.into(),
+            target: LEANSPHINCS_VERIFIER,
+            data: [claim, &(witness.len() as u32).to_be_bytes()].concat().into(),
             limits: FrameLimits { execution: budget, state: 0 },
             ..Default::default()
         };
         let db = common::database([(SENDER, APPROVE_BOTH)]);
         let mut evm = common::evm(db);
         let mut tx = payload(vec![claim, frame(FrameMode::Verify, SENDER)]);
+        tx.proofs = vec![witness.to_vec().into()];
         if implicit_message {
+            // The witness is unsigned, so signing over a zero message leaves the hash unchanged.
             let signature_hash = tx.signature_hash();
-            let mut input = leansphincs_input(signature_hash);
-            input[32..64].fill(0);
-            tx.frames[0].data = input.into();
+            tx.proofs = vec![leansphincs_input(signature_hash)[64..].to_vec().into()];
             assert_eq!(tx.signature_hash(), signature_hash);
         }
         let tx = recovered(tx);
@@ -346,7 +331,7 @@ fn bogota_rejects_removed_extensions() {
     let mut evm = common::evm(db);
     for (mut tx, error) in [
         (
-            payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]),
+            payload(vec![proof(VERIFIER, B256::ZERO, 4000), frame(FrameMode::Verify, SENDER)]),
             FrameTransactionError::ReservedFrameFlag,
         ),
         (
@@ -358,7 +343,7 @@ fn bogota_rejects_removed_extensions() {
             tx.frames[0].flags = 8;
         }
         if error == FrameTransactionError::NoncePayloadMismatch {
-            tx.nonce_keys = Some(vec![U256::ZERO]);
+            tx.nonce_keys = vec![U256::ZERO];
         }
         assert_eq!(
             evm.transact(&recovered(tx)).unwrap_err(),
@@ -368,7 +353,7 @@ fn bogota_rejects_removed_extensions() {
     let version = *evm.version();
     let canonical = payload(vec![frame(FrameMode::Verify, SENDER)]);
     let mut keyed = canonical.clone();
-    keyed.nonce_keys = Some(vec![U256::ONE]);
+    keyed.nonce_keys = vec![U256::ONE];
     assert_eq!(
         evm2::ethereum::eip8141::FrameGas::calculate(&keyed, &version),
         evm2::ethereum::eip8141::FrameGas::calculate(&canonical, &version)
@@ -378,9 +363,8 @@ fn bogota_rejects_removed_extensions() {
         HandlerError::InvalidFrameTransaction(FrameTransactionError::NoncePayloadMismatch)
     );
     for selector in 12..=15 {
-        let mut tx =
+        let tx =
             payload(vec![frame(FrameMode::Verify, SENDER), frame(FrameMode::Sender, VERIFIER)]);
-        tx.nonce_keys = Some(vec![]);
         evm.overlay_db_mut().insert_account_info(
             &VERIFIER,
             AccountInfo::default()

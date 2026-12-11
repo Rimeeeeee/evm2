@@ -89,7 +89,7 @@ pub(crate) mod frames {
     pub(crate) fn frame(mode: FrameMode, target: Address, flags: u8) -> Frame {
         Frame {
             mode,
-            target: target.into(),
+            target,
             flags,
             limits: FrameLimits { execution: 100_000, state: 300_000 },
             ..Default::default()
@@ -106,7 +106,7 @@ pub(crate) mod frames {
 
     /// Builds a frame transaction with the explicit sender and legacy nonce domain.
     pub(crate) fn payload(sender: Address, frames: Vec<Frame>) -> TxEip8141 {
-        TxEip8141 { chain_id: 1, sender, nonce_keys: Some(vec![]), frames, ..Default::default() }
+        TxEip8141 { chain_id: 1, sender, frames, ..Default::default() }
     }
 
     /// Builds a Bogota EVM with funded accounts and the supplied runtime code.
@@ -135,13 +135,14 @@ pub(crate) mod frames {
         let sender =
             Address::from_raw_public_key(&key.verifying_key().to_sec1_point(false).as_bytes()[1..]);
         let mut claim = sender.into_word().to_vec();
-        claim.extend_from_slice(&[0; 32 + 65]);
+        claim.extend_from_slice(&[0; 32]);
+        claim.extend_from_slice(&65u32.to_be_bytes());
         let mut tx = payload(
             sender,
             vec![
                 Frame {
                     mode: FrameMode::Proof,
-                    target: alloy_eips::eip8141::SECP256K1_VERIFIER.into(),
+                    target: alloy_eips::eip8141::SECP256K1_VERIFIER,
                     limits: FrameLimits { execution: 3100, state: 0 },
                     data: claim.into(),
                     ..Default::default()
@@ -150,10 +151,7 @@ pub(crate) mod frames {
             ],
         );
         let (sig, recid) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
-        let mut claim = tx.frames[0].data.to_vec();
-        claim[64] = recid.to_byte();
-        claim[65..].copy_from_slice(sig.to_bytes().as_slice());
-        tx.frames[0].data = claim.into();
+        tx.proofs = vec![[&[recid.to_byte()][..], sig.to_bytes().as_slice()].concat().into()];
         (sender, Recovered::new_unchecked(TxEnvelope::Eip8141(tx), Address::ZERO))
     }
 }

@@ -1340,7 +1340,6 @@ mod frame_tests {
             TxEnvelope::Eip8141(TxEip8141 {
                 chain_id: 1,
                 sender: SENDER,
-                nonce_keys: Some(vec![]),
                 frames: [
                     (FrameMode::Verify, SENDER, 3, Bytes::new()),
                     (FrameMode::Sender, BODY, 0, data),
@@ -1348,7 +1347,7 @@ mod frame_tests {
                 .into_iter()
                 .map(|(mode, target, flags, data)| Frame {
                     mode,
-                    target: target.into(),
+                    target,
                     flags,
                     data,
                     limits: FrameLimits { execution: 100_000, state: 300_000 },

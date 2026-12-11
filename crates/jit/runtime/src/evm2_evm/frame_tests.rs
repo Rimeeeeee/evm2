@@ -103,7 +103,7 @@ fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> Tx
     .into_iter()
     .map(|(mode, target, flags)| Frame {
         mode,
-        target: target.into(),
+        target,
         flags,
         limits: FrameLimits { execution: 100_000, state },
         data: U256::from(42).to_be_bytes::<32>().to_vec().into(),
@@ -115,14 +115,19 @@ fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> Tx
         0,
         Frame {
             mode: FrameMode::Proof,
-            target: Address::with_last_byte(0xd0).into(),
+            target: Address::with_last_byte(0xd0),
             limits: FrameLimits { execution: 4000, state: 0 },
-            data: [vec![1; 64], b"abcd".to_vec()].concat().into(),
+            data: [vec![1; 64], 4u32.to_be_bytes().to_vec()].concat().into(),
             ..Default::default()
         },
     );
-    let tx =
-        TxEip8141 { sender, chain_id: 1, frames, nonce_keys: Some(vec![]), ..Default::default() };
+    let tx = TxEip8141 {
+        sender,
+        chain_id: 1,
+        frames,
+        proofs: vec![Bytes::from_static(b"abcd")],
+        ..Default::default()
+    };
     let mut evm = Evm::<BaseEvmTypes>::new(
         SpecId::BOGOTA,
         BlockEnvExt::default(),
@@ -410,8 +415,8 @@ fn compiled_proofs_preserve_pure_context_checks_and_unreachable_code() {
                 frames: vec![
                     Frame {
                         mode: FrameMode::Proof,
-                        target: verifier.into(),
-                        data: Bytes::from(vec![1; 64]),
+                        target: verifier,
+                        data: [vec![1; 64], vec![0; 4]].concat().into(),
                         limits: FrameLimits { execution: 10_000, state: 0 },
                         ..Default::default()
                     },
@@ -422,6 +427,7 @@ fn compiled_proofs_preserve_pure_context_checks_and_unreachable_code() {
                         ..Default::default()
                     },
                 ],
+                proofs: vec![Bytes::new()],
                 ..Default::default()
             };
             evm.transact(&Recovered::new_unchecked(TxEnvelope::Eip8141(tx), sender))

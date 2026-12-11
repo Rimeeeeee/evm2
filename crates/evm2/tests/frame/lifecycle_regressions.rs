@@ -1,10 +1,9 @@
 //! Approval, rollback, async cancellation, and transaction-owner release regressions.
 
-mod common;
-
+use crate::common;
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode, FrameStatus};
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use common::{APPROVE_BOTH, BODY, SENDER, recovered, set_version, stored};
 use evm2::{
     BaseEvmTypes, Evm, EvmFeatures,
@@ -23,7 +22,7 @@ fn frame(mode: FrameMode, target: Address, flags: u8) -> Frame {
 }
 
 fn payload(frames: Vec<Frame>, keys: Vec<U256>) -> TxEip8141 {
-    TxEip8141 { nonce_keys: Some(keys), ..common::payload(frames) }
+    TxEip8141 { nonce_keys: keys, ..common::payload(frames) }
 }
 
 fn evm(sender: &[u8], body: &[u8]) -> Evm<'static, BaseEvmTypes> {
@@ -50,7 +49,7 @@ fn committed_canonical_message_proofs_are_rejected_even_in_simulation() {
             alloy_eips::eip8141::SECP256K1_VERIFIER,
             B256::repeat_byte(1),
             B256::ZERO,
-            &[],
+            0,
         );
         claim.flags = 8;
         let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
@@ -72,12 +71,19 @@ fn only_omitted_protocol_proofs_are_waived_by_explicit_simulation_mode() {
         for placeholders in [false, true] {
             let mut evm = evm(APPROVE_BOTH, &[]);
             set_placeholders(&mut evm, placeholders);
-            let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, &[]);
+            let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, 0);
             let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
             assert_eq!(evm.transact(&recovered(tx)).is_ok(), placeholders);
-            let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, &[1]);
+            let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, 1);
             let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
             assert!(evm.transact(&recovered(tx)).is_err());
+            // An unsigned simulation declares the proof length for gas but has no proof yet.
+            let mut unsigned = self::evm(APPROVE_BOTH, &[]);
+            set_placeholders(&mut unsigned, placeholders);
+            let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, 65);
+            let mut tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
+            tx.proofs = vec![Bytes::new()];
+            assert_eq!(unsigned.transact(&recovered(tx)).is_ok(), placeholders);
         }
     }
 }
@@ -448,7 +454,6 @@ mod async_validation {
                 max_fee: U256::from(1_000_000),
                 max_priority_fee_per_gas: U256::ONE,
             },
-            nonce_keys: Some(vec![]),
             ..common::payload(vec![common::frame(FrameMode::Verify, SENDER)])
         })
     }
