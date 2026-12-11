@@ -2509,12 +2509,12 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
             return Err(InstrStop::SelfDelegateWithoutDelegation.into());
         }
         if delegate.is_zero() {
-            return Ok(false);
+            return Err(InstrStop::SelfDelegateToZero.into());
         }
         let code = Bytecode::new_eip7851(*delegate);
-        self.state
-            .record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code });
-        Ok(true)
+        Ok(self
+            .state
+            .record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code })?)
     }
 
     fn selfdestruct(

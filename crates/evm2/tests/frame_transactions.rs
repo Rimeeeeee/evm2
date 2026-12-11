@@ -79,7 +79,7 @@ fn frame_value_transfer_uses_the_active_gas_schedule() {
     version.gas_params.set(GasId::TxValueCost, 7_000);
     let repriced = FrameGas::calculate(&tx, &version).unwrap();
     assert_eq!(repriced.intrinsic, baseline.intrinsic + 1_000);
-    assert_eq!(repriced.floor, baseline.floor + 1_000);
+    assert_eq!(repriced.floor, baseline.floor);
     assert_eq!(repriced.execution, baseline.execution + 1_000);
     assert_eq!(repriced.state, baseline.state);
 }
@@ -202,6 +202,103 @@ fn intrinsic_reservation_matches_locked_shared_schedule() {
     );
     assert_eq!(gas.floor, tx.as_frame_ref().calculate_calldata_floor());
     assert_eq!(gas.maximum, gas.execution + gas.state);
+}
+
+#[test]
+fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
+    let key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let public = key.verifying_key().to_sec1_point(false);
+    let sender = Address::from_raw_public_key(&public.as_bytes()[1..]);
+    for funded in [false, true] {
+        for case in ["success", "rollback", "zero", "short", "long", "execution", "state", "other"]
+        {
+            let mut data = alloy_eips::eip8141::SET_DELEGATE_SELECTOR.to_vec();
+            data.extend_from_slice(if case == "zero" {
+                Address::ZERO.as_slice()
+            } else {
+                BODY.as_slice()
+            });
+            match case {
+                "short" => {
+                    data.pop();
+                }
+                "long" => data.push(0),
+                "other" => data[0] ^= 1,
+                _ => {}
+            }
+            let mut migrate = frame(FrameMode::Sender, sender);
+            migrate.target = Default::default();
+            migrate.flags = alloy_eips::eip8141::ATOMIC_BATCH_FLAG;
+            migrate.data = data.into();
+            let state_cost = 23 * 1530 + if funded { 0 } else { 120 * 1530 };
+            migrate.limits.state = state_cost - u64::from(case == "state");
+            migrate.limits.execution = 9100 - u64::from(case == "execution");
+            let mut verify = frame(FrameMode::Verify, sender);
+            verify.flags = if funded { 3 } else { 2 };
+            let mut frames = vec![
+                common::proof(
+                    alloy_eips::eip8141::SECP256K1_VERIFIER,
+                    sender.into_word(),
+                    B256::ZERO,
+                    &[0; 65],
+                ),
+                verify,
+                migrate,
+                frame(FrameMode::Sender, sender),
+            ];
+            if !funded {
+                let mut payment = frame(FrameMode::Verify, SENDER);
+                payment.flags = 1;
+                frames.push(payment);
+            }
+            let mut tx = payload(frames);
+            tx.sender = sender;
+            let (signature, recovery) =
+                key.sign_prehash_recoverable(tx.signature_hash().as_slice());
+            let mut proof = tx.frames[0].data.to_vec();
+            proof[64] = recovery.to_byte();
+            proof[65..].copy_from_slice(signature.to_bytes().as_slice());
+            tx.frames[0].data = proof.into();
+            let wallet: &[u8] = if case == "rollback" { &[0x5f, 0x5f, 0xfd] } else { &[0x00] };
+            let mut db =
+                common::database([(BODY, wallet), (SENDER, &[0x60, 1, 0x5f, 0x5f, 0xaa][..])]);
+            if funded {
+                db.insert_account_info(
+                    &sender,
+                    AccountInfo::default().with_balance(U256::from(1_000_000_000)),
+                );
+            }
+            let mut evm = common::evm(db);
+            let outcome = evm.transact(&recovered(tx)).unwrap().commit().frame.unwrap();
+            let installed = case == "success";
+            let mut account = evm.state_mut().account(&sender).unwrap();
+            assert_eq!(
+                account.load_code().unwrap(),
+                if installed { Bytecode::new_eip7851(BODY) } else { Bytecode::default() },
+                "{case}, funded={funded}"
+            );
+            assert_eq!(account.nonce(), 1);
+            let migration = &outcome.receipts[2];
+            assert_eq!(migration.gas_used.state, if installed { state_cost } else { 0 }, "{case}");
+            assert_eq!(
+                outcome.stops[2],
+                match case {
+                    "zero" | "short" | "long" => InstrStop::Revert,
+                    "execution" | "state" => InstrStop::OutOfGas,
+                    "other" => InstrStop::Stop,
+                    _ => InstrStop::Return,
+                },
+                "{case}"
+            );
+            if installed {
+                assert_eq!(migration.gas_used.execution, 9100);
+                assert_eq!(outcome.receipts[3].status, FrameStatus::Success);
+                assert!(outcome.outputs[2].is_empty());
+            } else if case == "rollback" {
+                assert_eq!(outcome.receipts[3].status, FrameStatus::Failure);
+            }
+        }
+    }
 }
 
 #[test]
@@ -1060,10 +1157,10 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].data = vec![0, 1, 2, 0].into();
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
-    // Only frame data is priced: two nonzero bytes and two zero bytes.
+    // Standard calldata uses byte weights; the floor prices all 33 encoded frame bytes.
     assert_eq!(gas.intrinsic, 12_523);
-    assert_eq!(gas.floor, 12_739);
-    assert_eq!(gas.maximum, 12_739);
+    assert_eq!(gas.floor, 12_000 + 33 * 5 * 11);
+    assert_eq!(gas.maximum, gas.floor);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;
         overflow.gas_params.set(multiplier, u32::MAX);

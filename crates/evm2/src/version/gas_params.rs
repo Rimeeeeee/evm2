@@ -190,7 +190,7 @@ gas_ids! {
     Custom6;
     /// Reserved custom gas parameter slot 7.
     Custom7;
-    /// Flat SETSELFDELEGATE charge.
+    /// SETSELFDELEGATE write charge when the pending indicator changes.
     SetSelfDelegate;
 }
 

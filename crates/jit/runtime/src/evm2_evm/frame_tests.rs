@@ -275,21 +275,27 @@ fn run_self_delegation(backend: Option<&JitBackend>, revert: bool) -> TxResultWi
     let body = Address::with_last_byte(0xb0);
     let source = Address::with_last_byte(0xc0);
     let beneficiary = Address::with_last_byte(0xd0);
+    let caller = Address::with_last_byte(0xe0);
     let mut code = vec![op::PUSH20];
     code.extend_from_slice(source.as_slice());
-    code.extend_from_slice(&[op::SETSELFDELEGATE, op::POP]);
+    code.extend_from_slice(&[op::SETSELFDELEGATE, op::INVALID]);
+    let mut outer = vec![op::PUSH0; 5];
+    outer.push(op::PUSH20);
+    outer.extend_from_slice(body.as_slice());
+    outer.extend_from_slice(&[op::GAS, op::CALL, op::POP]);
     if revert {
-        code.extend_from_slice(&[op::PUSH0, op::PUSH0, op::REVERT]);
+        outer.extend_from_slice(&[op::PUSH0, op::PUSH0, op::REVERT]);
     } else {
-        code.push(op::PUSH20);
-        code.extend_from_slice(beneficiary.as_slice());
-        code.push(op::SELFDESTRUCT);
+        outer.push(op::PUSH20);
+        outer.extend_from_slice(beneficiary.as_slice());
+        outer.push(op::SELFDESTRUCT);
     }
     let mut database = InMemoryDB::default();
     for (address, balance, code) in [
         (sender, 1_000_000_000, Bytecode::default()),
         (body, 7, Bytecode::new_eip7702(source)),
         (source, 0, Bytecode::new_legacy(code.into())),
+        (caller, 7, Bytecode::new_legacy(outer.into())),
     ] {
         database.insert_account_info(
             &address,
@@ -306,7 +312,7 @@ fn run_self_delegation(backend: Option<&JitBackend>, revert: bool) -> TxResultWi
     if let Some(backend) = backend {
         evm.set_interpreter_runner(JitInterpreterRunner::new(backend.clone()));
     }
-    let tx = TxLegacy { gas_limit: 1_000_000, to: TxKind::Call(body), ..Default::default() };
+    let tx = TxLegacy { gas_limit: 1_000_000, to: TxKind::Call(caller), ..Default::default() };
     evm.transact(&Recovered::new_unchecked(TxEnvelope::Legacy(tx), sender)).unwrap().detach()
 }
 

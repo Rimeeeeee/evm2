@@ -1,17 +1,21 @@
 //! Frame transaction runtime, scoped approvals, and executable-prefix validation.
 
-use super::{ExecutionGuard, InterpreterRunner, ScopedInspector, inspector::Inspector};
+use super::{
+    ExecutionGuard, InterpreterRunner, ScopedInspector, inspector::Inspector, state::PendingCode,
+};
 use crate::{
     Evm, EvmFeatures, EvmTypes, EvmTypesHost, HostError,
+    bytecode::Bytecode,
     ethereum::eip8141::FrameValidationResult,
     interpreter::{GasTracker, InstrStop, Message, MessageResult, MessageResultExt},
     registry::HandlerResult,
+    version::GasId,
 };
 use alloc::{sync::Arc, vec::Vec};
 use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
-    eip8141::{FrameMode, FrameStatus},
+    eip8141::{FrameMode, FrameStatus, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR},
 };
 use alloy_primitives::{
     Address, B256, Bytes, KECCAK256_EMPTY, U256,
@@ -370,7 +374,6 @@ impl<T: EvmTypes> Evm<'_, T> {
             return Ok(None);
         };
         if message.depth != self.initial_call_depth()
-            || rt.payload.frames[rt.current_frame_index].mode != FrameMode::Verify
             || self.precompiles().contains(&message.call_target)
             || alloy_eips::eip8141::is_protocol_verifier(message.call_target)
             || self.state.account(&message.destination)?.code_hash() != KECCAK256_EMPTY
@@ -379,21 +382,35 @@ impl<T: EvmTypes> Evm<'_, T> {
         }
         let f = &rt.payload.frames[rt.current_frame_index];
         let scope = f.flags & 3;
-        let valid = scope != 0
-            && f.data.is_empty()
-            && rt.has_claim(
-                U256::from_be_bytes(alloy_eips::eip8141::SECP256K1_VERIFIER.into_word().0),
-                U256::from_be_bytes(message.destination.into_word().0),
-                U256::from_be_bytes(rt.signature_hash.0),
-            ) == U256::ONE;
+        let migration = f.mode == FrameMode::Sender
+            && message.destination == rt.payload.sender
+            && f.data.starts_with(&SET_DELEGATE_SELECTOR);
+        if f.mode != FrameMode::Verify && !migration {
+            return Ok(None);
+        }
+        let delegate = (migration && f.data.len() == SET_DELEGATE_DATA_LENGTH)
+            .then(|| Address::from_slice(&f.data[4..]));
+        let valid = if migration {
+            delegate.is_some_and(|address| !address.is_zero())
+        } else {
+            scope != 0 && f.data.is_empty()
+        } && rt.has_claim(
+            U256::from_be_bytes(alloy_eips::eip8141::SECP256K1_VERIFIER.into_word().0),
+            U256::from_be_bytes(message.destination.into_word().0),
+            U256::from_be_bytes(rt.signature_hash.0),
+        ) == U256::ONE;
         let mut gas = GasTracker::new_isolated(message.gas_limit, message.reservoir);
         let stop = if valid {
-            match self.apply_frame_approval(message.destination, U256::from(scope), gas.reservoir())
-            {
-                Ok(cost) => {
-                    gas.spend_state(cost).expect("approval checked state budget");
-                    InstrStop::Return
-                }
+            let result = if let Some(delegate) = delegate {
+                self.set_default_delegate(message.destination, delegate, &mut gas)
+            } else {
+                self.apply_frame_approval(message.destination, U256::from(scope), gas.reservoir())
+                    .map(|cost| {
+                        gas.spend_state(cost).expect("approval checked state budget");
+                    })
+            };
+            match result {
+                Ok(()) => InstrStop::Return,
                 Err(HostError::Halt(stop)) => stop,
                 Err(HostError::Execution(error)) => return Err(error),
             }
@@ -402,6 +419,24 @@ impl<T: EvmTypes> Evm<'_, T> {
         };
         gas.settle_gas(stop);
         Ok(Some(MessageResultExt { stop, gas, output: Bytes::new(), ..Default::default() }))
+    }
+
+    fn set_default_delegate(
+        &mut self,
+        sender: Address,
+        delegate: Address,
+        gas: &mut GasTracker,
+    ) -> Result<(), HostError> {
+        let empty = self.state.account(&sender)?.get().is_none_or(super::AccountInfo::is_empty);
+        let params = &self.version().gas_params;
+        if empty {
+            gas.spend_state(params.new_account_state_gas())?;
+        }
+        gas.spend(params.get(GasId::SetSelfDelegate))?;
+        gas.spend_state(params.get(GasId::TxEip7702PerAuthState))?;
+        let code = Bytecode::new_eip7851(delegate);
+        self.state.record_pending_code(sender, PendingCode { hash: code.hash_slow(), code })?;
+        Ok(())
     }
 
     /// Invokes a frame lifecycle hook while preventing inspector mutation.

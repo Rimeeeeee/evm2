@@ -564,9 +564,9 @@ pub fn create_with<T: EvmTypesHost>(
 }
 
 #[instruction(dynamic_gas)]
-pub fn setselfdelegate(cx: _, [delegate]: [Word]) -> Result<out> {
+pub fn setselfdelegate(cx: _, [delegate]: [Word]) -> Result {
     require_non_staticcall(cx.state)?;
-    cx.gas.spend(cx.state.gas_params().get(GasId::SetSelfDelegate))?;
+    cx.gas.spend(cx.state.gas_params().get(GasId::WarmStorageReadCost))?;
     let delegate = delegate.to_address();
     let authority = cx.state.message().destination;
     let changed = cx
@@ -574,7 +574,11 @@ pub fn setselfdelegate(cx: _, [delegate]: [Word]) -> Result<out> {
         .host()
         .set_self_delegate(&authority, &delegate)
         .map_err(|error| cx.state.fail(error))?;
-    out.write(Word::from(changed));
+    if changed {
+        cx.gas.spend(cx.state.gas_params().get(GasId::SetSelfDelegate))?;
+    }
+    cx.state.set_output(0..0);
+    Err(InstrStop::Return)
 }
 
 #[instruction(dynamic_gas)]

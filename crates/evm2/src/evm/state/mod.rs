@@ -642,9 +642,21 @@ impl<'a> State<'a> {
     }
 
     /// Replaces an account's pending delegation with normal call-frame rollback semantics.
-    pub(crate) fn record_pending_code(&mut self, address: Address, code: PendingCode) {
+    pub(crate) fn record_pending_code(
+        &mut self,
+        address: Address,
+        code: PendingCode,
+    ) -> DbResult<bool> {
+        let previous_hash = match self.pending_code.get(&address) {
+            Some(previous) => previous.hash,
+            None => self.account(&address)?.code_hash(),
+        };
+        if previous_hash == code.hash {
+            return Ok(false);
+        }
         let previous = self.pending_code.insert(address, code);
         self.inner.push_journal(|| JournalEntry::PendingCode { address, previous });
+        Ok(true)
     }
 
     /// Writes one pending delegation, preserving outer rollback.

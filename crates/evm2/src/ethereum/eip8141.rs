@@ -27,6 +27,7 @@ use alloy_eips::{
     },
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_rlp::Encodable;
 use core::marker::PhantomData;
 use derive_where::derive_where;
 
@@ -127,11 +128,11 @@ impl FrameGas {
                 frame.data.as_ref()
             }
         });
-        let (tokens, floor_tokens) = fields.try_fold((0, 0), |(tokens, floor), bytes| {
-            let (data_tokens, floor_tokens) = gp
+        let tokens = fields.try_fold(0, |tokens, bytes| {
+            let (data_tokens, _) = gp
                 .checked_tx_calldata_tokens(bytes)
                 .ok_or(invalid(FrameTransactionError::GasLimitOverflow))?;
-            Ok::<_, HandlerError>((sum(tokens, data_tokens)?, sum(floor, floor_tokens)?))
+            sum(tokens, data_tokens)
         })?;
         // Proof contents are elided even for explicit messages; their price depends only on length.
         let elided_tokens = tx
@@ -148,9 +149,12 @@ impl FrameGas {
                 )
             })?;
         let tokens = sum(tokens, elided_tokens)?;
-        let floor_tokens = sum(floor_tokens, elided_tokens)?;
         let intrinsic = sum(base, mul(tokens, gp.get(GasId::TxTokenCost))?)?;
-        let floor = sum(base, mul(floor_tokens, gp.get(GasId::TxFloorCostPerToken))?)?;
+        let encoded_bytes =
+            tx.frames.iter().try_fold(0, |bytes, frame| sum(bytes, frame.length() as u64))?;
+        let floor_per_byte =
+            mul(gp.get(GasId::TxFloorZeroByteMultiplier), gp.get(GasId::TxFloorCostPerToken))?;
+        let floor = sum(FRAME_TX_INTRINSIC_COST, mul(encoded_bytes, floor_per_byte)?)?;
         // Positive intrinsic gas makes checked totals reject saturation in the shared frame sums.
         let execution = sum(intrinsic, tx.total_frame_execution_gas_limit())?.max(floor);
         let state = tx.total_frame_state_gas_limit();

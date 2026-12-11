@@ -13,7 +13,7 @@ use alloy_primitives::{
 };
 use evm2::{
     SpecId,
-    interpreter::{InstrStop, MessageKind, op},
+    interpreter::{InstrStop, op},
 };
 use evm2_jit_builtins::gas;
 

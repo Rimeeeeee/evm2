@@ -61,9 +61,9 @@ pub const BUILDER_EXIT_REQUEST_ADDRESS: Address =
 
 /// EIP-8483 validator PQ registration contract address (provisional).
 ///
-/// Matches execution-specs at `167dd231c4f3c7f456fd17007e329d3b5f53bc9a`.
+/// Matches the Hegota devnet contract deployment.
 pub const VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
-    address!("0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258");
+    address!("0x0000A087E18201ADFAB5F03B33CB571F7E158344");
 
 /// EIP-8483 builder PQ registration contract address (provisional).
 ///

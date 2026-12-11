@@ -12,6 +12,7 @@ use evm2::{
     env::BlockEnvExt,
     ethereum::{eip8141::FrameGas, ethereum_tx_registry},
     evm::AccountInfo,
+    interpreter::InstrStop,
     version::GasId,
 };
 use std::collections::BTreeMap;
@@ -447,17 +448,17 @@ fn assert_native_case(case: &Case, result: &Outcome) {
     // These matrices contain no proof frames. Derive the intrinsic and floor
     // directly from their wire bytes, independently of FrameGas::calculate.
     let bytes = case.tx.frames.iter().flat_map(|frame| frame.data.iter());
-    let mut byte_count = 0;
     let mut tokens = 0;
     for byte in bytes {
-        byte_count += 1;
         tokens += if *byte == 0 { 1 } else { 4 };
     }
     let base = 12_000
         + 475 * case.tx.frames.len() as u64
         + 6_000 * u64::from(!case.tx.frames.iter().all(|frame| frame.value.is_zero()));
     let intrinsic = base + 4 * tokens;
-    let floor = base + 64 * byte_count;
+    let encoded_bytes =
+        case.tx.frames.iter().map(|frame| alloy_rlp::encode(frame).len() as u64).sum::<u64>();
+    let floor = 12_000 + 64 * encoded_bytes;
     let expected_state = state.iter().sum::<u64>();
     let expected_execution = intrinsic + executions.iter().sum::<u64>();
     let expected_spent = expected_execution + expected_state;
@@ -1203,7 +1204,7 @@ fn setselfdelegate_frame_writeback_is_visible_and_atomic_rollback_restores_it() 
     let wallet = Address::with_last_byte(0xd0);
     let mut rotate = vec![0x73];
     rotate.extend_from_slice(OTHER.as_slice());
-    rotate.extend_from_slice(&[0xa7, 0x50, 0x00]);
+    rotate.extend_from_slice(&[0xa7, 0xfe]);
     // Empty calldata returns 42; nonempty calldata reverts.
     let replacement =
         [0x36, 0x60, 12, 0x57, 0x60, 42, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3, 0x5b, 0x5f, 0x5f, 0xfd];
@@ -1231,6 +1232,7 @@ fn setselfdelegate_frame_writeback_is_visible_and_atomic_rollback_restores_it() 
         ]));
         let outcome = evm.transact(&tx).unwrap().commit().frame.unwrap();
         assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
+        assert!(outcome.outputs[1].is_empty());
         let mut account = evm.state_mut().account(&BODY).unwrap();
         assert_eq!(account.nonce(), 0);
         let code = account.load_code().unwrap();
@@ -1241,6 +1243,53 @@ fn setselfdelegate_frame_writeback_is_visible_and_atomic_rollback_restores_it() 
             assert_eq!(outcome.receipts[2].status, FrameStatus::Success);
             assert_eq!(outcome.outputs[2].as_ref(), U256::from(42).to_be_bytes::<32>());
             assert_eq!(code, Bytecode::new_eip7851(OTHER));
+        }
+    }
+}
+
+#[test]
+fn setselfdelegate_charges_only_changed_indicators_and_rejects_zero() {
+    let wallet = Address::with_last_byte(0xd0);
+    for (disabled, delegate, budget) in [
+        (false, wallet, 100_000),
+        (true, wallet, 100_000),
+        (true, OTHER, 100_000),
+        (true, wallet, 8_000),
+        (true, OTHER, 8_000),
+        (true, Address::ZERO, 100_000),
+    ] {
+        let mut code = vec![0x73];
+        code.extend_from_slice(delegate.as_slice());
+        code.extend_from_slice(&[0xa7, 0xfe]);
+        let mut db = common::database([(SENDER, APPROVE_BOTH), (wallet, code.as_slice())]);
+        let original =
+            if disabled { Bytecode::new_eip7851(wallet) } else { Bytecode::new_eip7702(wallet) };
+        db.insert_account_info(&BODY, AccountInfo::default().with_code(original.clone()));
+        let mut evm = common::evm(db);
+        let mut rotate = frame(FrameMode::Sender, BODY);
+        rotate.limits.execution = budget;
+        let tx = common::recovered(common::payload(vec![frame(FrameMode::Verify, SENDER), rotate]));
+        let result = evm.transact(&tx).unwrap().commit().frame.unwrap();
+        let changed = !disabled || delegate != wallet;
+        let stop = if delegate.is_zero() {
+            InstrStop::SelfDelegateToZero
+        } else if changed && budget == 8_000 {
+            InstrStop::OutOfGas
+        } else {
+            InstrStop::Return
+        };
+        assert_eq!(result.stops[1], stop);
+        let success = stop == InstrStop::Return;
+        assert_eq!(
+            evm.state_mut().account(&BODY).unwrap().load_code().unwrap(),
+            if success { Bytecode::new_eip7851(delegate) } else { original }
+        );
+        if success {
+            assert_eq!(
+                result.receipts[1].gas_used.execution,
+                6_103 + if changed { 9_000 } else { 0 }
+            );
+            assert!(result.outputs[1].is_empty());
         }
     }
 }

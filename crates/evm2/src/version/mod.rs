@@ -433,7 +433,7 @@ mod tests {
         }
         assert_eq!(op::SETSELFDELEGATE, 0xa7);
         assert_eq!(opcode_config(SpecId::BOGOTA).static_gas(op::SETSELFDELEGATE), 0);
-        assert_eq!(bogota.gas_params.get(GasId::SetSelfDelegate), 9_500);
+        assert_eq!(bogota.gas_params.get(GasId::SetSelfDelegate), 9_000);
         assert_eq!(amsterdam.gas_params.get(GasId::SetSelfDelegate), 0);
     }
 
@@ -1004,7 +1004,7 @@ evm_versions! {
             SETSELFDELEGATE: ZERO,
         ],
         dynamic_gas: [
-            SetSelfDelegate: 9500,
+            SetSelfDelegate: 9_000,
         ],
     }
 }

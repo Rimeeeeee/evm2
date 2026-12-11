@@ -233,7 +233,7 @@ pub trait Host<T: EvmTypesHost> {
         refill
     }
 
-    /// Records a deferred EIP-7851 delegation for an eligible authority.
+    /// Records a deferred EIP-7851 delegation, returning whether its indicator changed.
     fn set_self_delegate(
         &mut self,
         _authority: &Address,

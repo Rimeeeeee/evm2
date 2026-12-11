@@ -994,7 +994,7 @@ pub unsafe fn __revmc_builtin_setselfdelegate<T: EvmTypesHost>(
     delegate: &mut EvmWord,
 ) -> BuiltinResult {
     require_non_staticcall(ecx)?;
-    ecx.gas.spend(ecx.gas_params().get(GasId::SetSelfDelegate))?;
+    ecx.gas.spend(ecx.gas_params().get(GasId::WarmStorageReadCost))?;
     let authority = ecx.message().destination;
     let address = delegate.to_address();
     let interpreter = ecx.interpreter_mut();
@@ -1002,8 +1002,11 @@ pub unsafe fn __revmc_builtin_setselfdelegate<T: EvmTypesHost>(
         .host()
         .set_self_delegate(&authority, &address)
         .map_err(|error| interpreter.fail(error))?;
-    *delegate = EvmWord::from(Word::from(changed));
-    Ok(())
+    if changed {
+        ecx.gas.spend(ecx.gas_params().get(GasId::SetSelfDelegate))?;
+    }
+    ecx.interpreter_mut().set_output(0..0);
+    Err(InstrStop::Return.into())
 }
 
 #[inline]
