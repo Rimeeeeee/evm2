@@ -225,7 +225,7 @@ fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
                     alloy_eips::eip8141::SECP256K1_VERIFIER,
                     sender.into_word(),
                     B256::ZERO,
-                    &[0; 65],
+                    65,
                 ),
                 verify,
                 migrate,
@@ -240,10 +240,8 @@ fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
             tx.sender = sender;
             let (signature, recovery) =
                 key.sign_prehash_recoverable(tx.signature_hash().as_slice());
-            let mut proof = tx.frames[0].data.to_vec();
-            proof[64] = recovery.to_byte();
-            proof[65..].copy_from_slice(signature.to_bytes().as_slice());
-            tx.frames[0].data = proof.into();
+            tx.proofs[0] =
+                [&[recovery.to_byte()][..], signature.to_bytes().as_slice()].concat().into();
             let wallet: &[u8] = if case == "rollback" { &[0x5f, 0x5f, 0xfd] } else { &[0x00] };
             let mut db =
                 common::database([(BODY, wallet), (SENDER, &[0x60, 1, 0x5f, 0x5f, 0xaa][..])]);
@@ -1141,9 +1139,9 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].data = vec![0, 1, 2, 0].into();
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
-    // Standard calldata uses byte weights; the floor prices all 33 encoded frame bytes.
+    // Standard calldata uses byte weights; the floor prices all 79 encoded frame bytes.
     assert_eq!(gas.intrinsic, 12_523);
-    assert_eq!(gas.floor, 12_000 + 33 * 5 * 11);
+    assert_eq!(gas.floor, 12_000 + 79 * 5 * 11);
     assert_eq!(gas.maximum, gas.floor);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;

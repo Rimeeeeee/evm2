@@ -15,7 +15,9 @@ use alloc::{sync::Arc, vec::Vec};
 use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
-    eip8141::{FrameMode, FrameStatus, PROOF_CLAIM_LENGTH, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR},
+    eip8141::{
+        FrameMode, FrameStatus, PROOF_CLAIM_LENGTH, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR,
+    },
 };
 use alloy_primitives::{
     Address, B256, Bytes, KECCAK256_EMPTY, U256,
