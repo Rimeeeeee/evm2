@@ -13,9 +13,6 @@ use evm2::{
     evm::Db,
     registry::{FrameTransactionError, HandlerError},
 };
-use p256::ecdsa::{
-    Signature as P256Signature, SigningKey as P256SigningKey, signature::hazmat::PrehashSigner,
-};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -513,27 +510,6 @@ fn valid_structure_boundaries_reach_database_validation() {
 }
 
 #[test]
-fn native_p256_verifier_authenticates_the_key_message_and_proof() {
-    let key = P256SigningKey::from_slice(&[3; 32]).unwrap();
-    let message = B256::repeat_byte(0x77);
-    let signature: P256Signature = key.sign_prehash(message.as_slice()).unwrap();
-    let signature = signature.normalize_s();
-    let public = key.verifying_key().to_sec1_point(false);
-    let signer = Address::from_raw_public_key(&public.as_bytes()[1..]);
-    let mut input = signer.into_word().to_vec();
-    input.extend_from_slice(message.as_slice());
-    input.extend_from_slice(signature.to_bytes().as_slice());
-    input.extend_from_slice(&public.as_bytes()[1..]);
-    let mut gas = evm2::interpreter::GasTracker::new_isolated(7000, 0);
-    assert!(evm2::precompiles::frame_verifiers::p256(&input, &mut gas).is_ok());
-    assert_eq!(gas.remaining(), 100);
-    input[0] = 1;
-    let mut gas = evm2::interpreter::GasTracker::new_isolated(7000, 0);
-    assert!(evm2::precompiles::frame_verifiers::p256(&input, &mut gas).is_err());
-    assert_eq!(gas.remaining(), 0);
-}
-
-#[test]
 fn prefix_bounds_are_checked_before_payload_preparation_or_database_access() {
     for (tx, boundary) in [
         (payload(), 0),
@@ -683,11 +659,9 @@ fn frame_fee_boundary_includes_blob_reservations() {
 
 #[test]
 fn invalid_native_claims_are_rejected_before_any_prefix_state_access() {
-    for target in [
-        alloy_eips::eip8141::SECP256K1_VERIFIER,
-        alloy_eips::eip8141::P256_VERIFIER,
-        alloy_eips::eip8141::LEANSPHINCS_VERIFIER,
-    ] {
+    for target in
+        [alloy_eips::eip8141::SECP256K1_VERIFIER, alloy_eips::eip8141::LEANSPHINCS_VERIFIER]
+    {
         let mut tx = payload();
         tx.frames.insert(0, common::proof(target, B256::repeat_byte(1), B256::ZERO, &[0; 65]));
         let (mut evm, reads) = evm(Version::new(SpecId::BOGOTA), BlockEnvExt::default());

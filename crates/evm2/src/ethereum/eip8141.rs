@@ -703,7 +703,6 @@ fn execute_frame<T: EvmTypes>(
             if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
                 let cost = match target {
                     alloy_eips::eip8141::SECP256K1_VERIFIER => frame_verifiers::SECP256K1_GAS,
-                    alloy_eips::eip8141::P256_VERIFIER => frame_verifiers::P256_GAS,
                     _ => frame_verifiers::LEANSPHINCS_GAS,
                 };
                 gas.spend(cost)?;

@@ -7,14 +7,11 @@ use crate::{
 };
 use alloy_eips::eip8141::{
     LEANSPHINCS_PUBLIC_KEY_LENGTH, LEANSPHINCS_SIGNATURE_LENGTH, PROOF_CLAIM_LENGTH, SECP256K1N,
-    SECP256R1N,
 };
 use alloy_primitives::{Address, U256, keccak256};
 
 /// Execution gas consumed by the secp256k1 verifier, excluding frame-entry access.
 pub const SECP256K1_GAS: u64 = 3_000;
-/// Execution gas consumed by the P-256 verifier, excluding frame-entry access.
-pub const P256_GAS: u64 = 6_900;
 /// Execution gas consumed by the leanSPHINCS verifier, excluding frame-entry access.
 pub const LEANSPHINCS_GAS: u64 = 21_200;
 
@@ -63,30 +60,6 @@ pub fn secp256k1(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
     outcome(valid, gas)
 }
 
-/// Verifies exactly `key[32] || msg[32] || r[32] || s[32] || qx[32] || qy[32]`.
-/// The key must match the public-key address, and s must be low. Invalid inputs halt.
-pub fn p256(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
-    charge(gas, P256_GAS)?;
-    let valid = if let Ok(input) = <&[u8; 192]>::try_from(input) {
-        let r = U256::from_be_slice(&input[64..96]);
-        let s = U256::from_be_slice(&input[96..128]);
-        let key = Address::from_slice(&keccak256(&input[128..192])[12..]).into_word();
-        r > U256::ZERO
-            && r < SECP256R1N
-            && s > U256::ZERO
-            && s <= SECP256R1N / U256::from(2)
-            && key.as_slice() == &input[..32]
-            && crate::precompiles::crypto().secp256r1_verify_signature(
-                arrayref::array_ref![input, 32, 32],
-                arrayref::array_ref![input, 64, 64],
-                arrayref::array_ref![input, 128, 64],
-            )
-    } else {
-        false
-    };
-    outcome(valid, gas)
-}
-
 /// Verifies `key[32] || msg[32] || pk[36] || signature[5646]` with leanVM beta.3.
 /// The key is `keccak256(pk)` and the signed message is `msg || 0x00000000`.
 pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
@@ -119,7 +92,6 @@ pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
 pub(crate) fn verify(address: Address, input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
     match address {
         alloy_eips::eip8141::SECP256K1_VERIFIER => secp256k1(input, gas),
-        alloy_eips::eip8141::P256_VERIFIER => p256(input, gas),
         alloy_eips::eip8141::LEANSPHINCS_VERIFIER => leansphincs(input, gas),
         _ => Err(PrecompileHalt::InvalidFrameProof.into()),
     }

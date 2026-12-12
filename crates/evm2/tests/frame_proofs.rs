@@ -4,9 +4,9 @@ mod common;
 
 use alloy_consensus::{TxLegacy, transaction::Recovered};
 use alloy_eips::eip8141::{
-    Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER,
+    Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER,
 };
-use alloy_primitives::{Address, B256, TxKind, U256, keccak256};
+use alloy_primitives::{Address, B256, TxKind, U256, address, keccak256};
 use common::{APPROVE_BOTH, BODY, SENDER, frame, payload, recovered};
 use evm2::{
     Precompiles, SpecId,
@@ -44,7 +44,7 @@ fn protocol_verifiers_are_never_registered_as_precompiles() {
         [SpecId::OSAKA, SpecId::AMSTERDAM, SpecId::BOGOTA, SpecId::AMSTERDAM, SpecId::BOGOTA]
     {
         let precompiles = Precompiles::<evm2::BaseEvmTypes>::base(spec);
-        for address in [SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER] {
+        for address in [SECP256K1_VERIFIER, LEANSPHINCS_VERIFIER] {
             assert!(!precompiles.as_map().contains(&address));
         }
     }
@@ -54,7 +54,6 @@ fn protocol_verifiers_are_never_registered_as_precompiles() {
 fn malformed_verifier_inputs_fail_and_consume_every_forwarded_gas_unit() {
     for (run, cost, len) in [
         (frame_verifiers::secp256k1 as fn(&[u8], &mut GasTracker) -> _, 3000, 129),
-        (frame_verifiers::p256, 6900, 192),
         (frame_verifiers::leansphincs, 21200, 5746),
     ] {
         for length in [0, 63, len - 1, len, len + 1] {
@@ -99,18 +98,30 @@ fn leansphincs_claim_mapping_and_mutations_use_the_exact_verifier_abi() {
 
 #[test]
 fn contract_verification_is_charged_in_full_and_does_not_warm_the_body_target() {
-    let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, &[0x00][..])]);
-    let mut evm = common::evm(db);
-    let tx = payload(vec![
-        proof(VERIFIER, B256::ZERO, &[], 4000),
-        frame(FrameMode::Verify, SENDER),
-        frame(FrameMode::Sender, VERIFIER),
-    ]);
-    let result = evm.transact(&recovered(tx)).unwrap().discard();
-    let receipts = result.frame.unwrap().receipts;
-    assert_eq!(receipts[0].gas_used.execution, 4000);
-    assert_eq!(receipts[0].gas_used.state, 0);
-    assert_eq!(receipts[2].gas_used.execution, 3000);
+    for target in [VERIFIER, address!("00000000000000000000000000000000000081a2")] {
+        for accepts in [false, true] {
+            let code = if accepts { &[0x00][..] } else { &[0x5f, 0x5f, 0xfd][..] };
+            let db = common::database([(SENDER, APPROVE_BOTH), (target, code)]);
+            let mut evm = common::evm(db);
+            let tx = payload(vec![
+                proof(target, B256::ZERO, &[], 4000),
+                frame(FrameMode::Verify, SENDER),
+                frame(FrameMode::Sender, target),
+            ]);
+            let result = evm.transact(&recovered(tx));
+            if accepts {
+                let receipts = result.unwrap().discard().frame.unwrap().receipts;
+                assert_eq!(receipts[0].gas_used.execution, 4000);
+                assert_eq!(receipts[0].gas_used.state, 0);
+                assert_eq!(receipts[2].gas_used.execution, 3000);
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    HandlerError::InvalidFrameTransaction(FrameTransactionError::ProofFrameFailed)
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -278,15 +289,22 @@ fn leansphincs_input(message: B256) -> Vec<u8> {
 }
 
 #[test]
-fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
+fn protocol_verifiers_and_ordinary_addresses_resolve_calls() {
     let delegator = Address::with_last_byte(0xd2);
-    for target in [SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER] {
-        let db = common::database([(SENDER, &[][..]), (target, &[0xfe][..])]);
+    for target in [
+        SECP256K1_VERIFIER,
+        LEANSPHINCS_VERIFIER,
+        address!("00000000000000000000000000000000000081a2"),
+    ] {
+        let native = target != address!("00000000000000000000000000000000000081a2");
+        let code =
+            if native { &[0xfe][..] } else { &[0x60, 42, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3][..] };
+        let db = common::database([(SENDER, &[][..]), (target, code)]);
         let mut evm = common::evm(db);
         // Reserving an address for claims does not erase its raw state code from introspection.
         assert_eq!(
             evm.load_account(&target, true, false).unwrap().code.original_byte_slice(),
-            &[0xfe]
+            code
         );
         for kind in [
             MessageKind::Call,
@@ -305,13 +323,22 @@ fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
                     target
                 },
                 caller: SENDER,
+                code: Bytecode::new_legacy(code.to_vec().into()),
+                code_address: target,
                 gas_limit: 10_000,
-                value: if kind == MessageKind::Call { U256::ONE } else { U256::ZERO },
+                value: if native && kind == MessageKind::Call { U256::ONE } else { U256::ZERO },
                 ..Default::default()
             };
             let result = evm.execute_message(&mut message).unwrap();
-            assert_eq!(result.stop, InstrStop::PrecompileError);
-            assert_eq!(result.gas.remaining(), 0);
+            assert_eq!(
+                result.stop,
+                if native { InstrStop::PrecompileError } else { InstrStop::Return }
+            );
+            if native {
+                assert_eq!(result.gas.remaining(), 0);
+            } else {
+                assert_eq!(result.output.as_ref(), &U256::from(42).to_be_bytes::<32>());
+            }
             assert_eq!(evm.state_mut().account(&SENDER).unwrap().balance(), balance);
             assert_eq!(evm.state_mut().account(&target).unwrap().balance(), target_balance);
         }
@@ -323,7 +350,7 @@ fn protocol_verifiers_halt_ordinary_calls_and_delegations_execute_empty_code() {
             }),
             SENDER,
         );
-        assert!(!evm.transact(&tx).unwrap().discard().status);
+        assert_eq!(evm.transact(&tx).unwrap().discard().status, !native);
         evm.overlay_db_mut().insert_account_info(
             &delegator,
             AccountInfo::default().with_code(Bytecode::new_eip7702(target)),
@@ -395,7 +422,7 @@ fn bogota_rejects_removed_extensions() {
 fn indicators_stored_at_protocol_verifiers_are_not_followed() {
     let delegate = Address::with_last_byte(0xd3);
     let origin = Address::with_last_byte(0xe0);
-    for target in [SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER] {
+    for target in [SECP256K1_VERIFIER, LEANSPHINCS_VERIFIER] {
         // CALL(50_000, target, 0, 0, 0, 0, 0), POP, STOP.
         let mut caller = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x73];
         caller.extend_from_slice(target.as_slice());

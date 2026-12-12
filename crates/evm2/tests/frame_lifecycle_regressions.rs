@@ -64,11 +64,9 @@ fn committed_canonical_message_proofs_are_rejected_even_in_simulation() {
 
 #[test]
 fn only_omitted_protocol_proofs_are_waived_by_explicit_simulation_mode() {
-    for verifier in [
-        alloy_eips::eip8141::SECP256K1_VERIFIER,
-        alloy_eips::eip8141::P256_VERIFIER,
-        alloy_eips::eip8141::LEANSPHINCS_VERIFIER,
-    ] {
+    for verifier in
+        [alloy_eips::eip8141::SECP256K1_VERIFIER, alloy_eips::eip8141::LEANSPHINCS_VERIFIER]
+    {
         for placeholders in [false, true] {
             let mut evm = evm(APPROVE_BOTH, &[]);
             set_placeholders(&mut evm, placeholders);
