@@ -115,7 +115,7 @@ pub enum BlockValidationError {
     #[error("block gas used exceeds block gas limit")]
     BlockGasExceeded,
     /// An EIP-8483 request contract has no code at activation or during block execution.
-    #[error("PQ registration contract at {address} has no code")]
+    #[error("system contract {address} has no code")]
     MissingPqRegistrationContractCode {
         /// The missing validator or builder registration contract.
         address: Address,

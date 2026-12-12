@@ -489,6 +489,7 @@ fn pq_registration_requires_contract_code() {
             let executor =
                 EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
             let error = executor.finish().unwrap_err();
+            assert_eq!(error.to_string(), alloc::format!("system contract {address} has no code"));
             assert!(matches!(error,
                 BlockExecutionError::Validation(BlockValidationError::MissingPqRegistrationContractCode { address: missing })
                 if missing == address
