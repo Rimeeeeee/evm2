@@ -49,7 +49,8 @@ unnameable_types = "warn"
 all = "warn"
 
 [workspace.dependencies]
-lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "c61a17c4349fc810cb3715cf6d7ae71a871da365", default-features = false }
+lean_sphincs = { package = "lean-sphincs", git = "https://github.com/Soubhik-10/lean-crypto", rev = "05a6d38b6f629cb6559bcd755abcf667256fedf5", default-features = false }
+reference-sphincs = { package = "lean_sphincs", git = "https://github.com/leanEthereum/leanVM", rev = "c61a17c4349fc810cb3715cf6d7ae71a871da365", default-features = false }
 evm2 = { path = "crates/evm2", version = "1.0.0", default-features = false }
 evm2-macros = { path = "crates/macros", version = "1.0.0" }
 evm2-inspectors = { path = "crates/inspectors", version = "1.0.0" }

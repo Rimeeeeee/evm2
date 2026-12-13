@@ -95,7 +95,7 @@ p256 = { workspace = true, features = ["ecdsa"] }
 aws-lc-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
-lean_sphincs = { workspace = true, features = ["std"] }
+reference-sphincs = { workspace = true, features = ["std"] }
 alloy-eips = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true, features = ["serde", "std"] }
 revm-bytecode = { workspace = true, features = ["serde", "std"] }
@@ -189,7 +189,7 @@ account-ext = ["dep:triomphe"]
 
 map-hashbrown = ["alloy-primitives/map-hashbrown"]
 map-foldhash = ["alloy-primitives/map-foldhash"]
-asm-keccak = ["alloy-primitives/asm-keccak"]
+asm-keccak = ["alloy-primitives/asm-keccak", "lean_sphincs/asm-keccak"]
 sha3-keccak = ["alloy-primitives/sha3-keccak"]
 
 secp256k1 = ["dep:secp256k1"]

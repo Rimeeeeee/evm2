@@ -15,9 +15,9 @@ pub const SECP256K1_GAS: u64 = 3_000;
 /// Execution gas consumed by the leanSPHINCS verifier, excluding frame-entry access.
 pub const LEANSPHINCS_GAS: u64 = 21_200;
 
-const _: () = assert!(lean_sphincs::SIG_SIZE == LEANSPHINCS_SIGNATURE_LENGTH);
-const _: () = assert!(lean_sphincs::PUB_KEY_SIZE == LEANSPHINCS_PUBLIC_KEY_LENGTH);
-const _: () = assert!(lean_sphincs::MESSAGE_LEN == 36);
+const _: () = assert!(lean_sphincs::SIGNATURE_BYTES == LEANSPHINCS_SIGNATURE_LENGTH);
+const _: () = assert!(lean_sphincs::PUBLIC_KEY_BYTES == LEANSPHINCS_PUBLIC_KEY_LENGTH);
+const _: () = assert!(lean_sphincs::MESSAGE_BYTES == 36);
 
 fn charge(gas: &mut GasTracker, cost: u64) -> Result<(), PrecompileError> {
     if gas.spend(cost).is_err() {
@@ -60,7 +60,7 @@ pub fn secp256k1(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
     outcome(valid, gas)
 }
 
-/// Verifies `key[32] || msg[32] || pk[36] || signature[5646]` with leanVM beta.3.
+/// Verifies `key[32] || msg[32] || pk[36] || signature[5646]` with the beta.3 parameters.
 /// The key is `keccak256(pk)` and the signed message is `msg || 0x00000000`.
 pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
     charge(gas, LEANSPHINCS_GAS)?;
@@ -74,14 +74,10 @@ pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
             PROOF_CLAIM_LENGTH + LEANSPHINCS_PUBLIC_KEY_LENGTH,
             LEANSPHINCS_SIGNATURE_LENGTH
         ];
-        let mut message = [0; lean_sphincs::MESSAGE_LEN];
+        let mut message = lean_sphincs::Message::ZERO;
         message[..32].copy_from_slice(&input[32..PROOF_CLAIM_LENGTH]);
         keccak256(pk).as_slice() == &input[..32]
-            && lean_sphincs::verify(
-                &lean_sphincs::LeanSphincsPublicKey::from_bytes(pk),
-                &message,
-                &lean_sphincs::LeanSphincsSignature::from_bytes(signature),
-            )
+            && lean_sphincs::verify(&lean_sphincs::PublicKey::new(*pk), &message, signature)
     } else {
         false
     };

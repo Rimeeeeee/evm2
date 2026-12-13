@@ -83,7 +83,7 @@ fn leansphincs_claim_mapping_and_mutations_use_the_exact_verifier_abi() {
         input[offset] ^= 1;
     }
     let mut wrong_padding = input.clone();
-    let signature = lean_sphincs::sign(&[11; lean_sphincs::SECRET_KEY_LEN], &[3; 36]);
+    let signature = reference_sphincs::sign(&[11; reference_sphincs::SECRET_KEY_LEN], &[3; 36]);
     wrong_padding[100..].copy_from_slice(&signature.to_bytes());
     let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS, 0);
     assert!(frame_verifiers::leansphincs(&wrong_padding, &mut gas).is_err());
@@ -280,11 +280,11 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
 }
 
 fn leansphincs_input(message: B256) -> Vec<u8> {
-    let seed = [11; lean_sphincs::SECRET_KEY_LEN];
-    let pk = lean_sphincs::key_gen(&seed).to_bytes();
-    let mut padded_message = [0; lean_sphincs::MESSAGE_LEN];
+    let seed = [11; reference_sphincs::SECRET_KEY_LEN];
+    let pk = reference_sphincs::key_gen(&seed).to_bytes();
+    let mut padded_message = [0; reference_sphincs::MESSAGE_LEN];
     padded_message[..32].copy_from_slice(message.as_slice());
-    let signature = lean_sphincs::sign(&seed, &padded_message).to_bytes();
+    let signature = reference_sphincs::sign(&seed, &padded_message).to_bytes();
     [keccak256(pk).as_slice(), message.as_slice(), &pk, &signature].concat()
 }
 
