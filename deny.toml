@@ -49,6 +49,18 @@ name = "ring"
 expression = "LicenseRef-ring"
 license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
 
+[[licenses.clarify]]
+name = "lean_sphincs"
+version = "0.1.0"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE-APACHE", hash = 0x1e68a187 }]
+
+[[licenses.clarify]]
+name = "keccak256"
+version = "0.1.0"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE-APACHE", hash = 0x1e68a187 }]
+
 [sources]
 unknown-registry = "deny"
 # We can't release with git dependencies anyway, and using them for temporary patches is fine.

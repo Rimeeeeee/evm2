@@ -2,11 +2,14 @@
 
 use crate::{
     EvmTypesHost,
+    ethereum::eip8141::FrameGas,
     evm::NonStaticAny,
     interpreter::{Interpreter, Message, MessageResult},
 };
-use alloc::boxed::Box;
-use alloy_primitives::{Address, Log, U256};
+use alloc::{boxed::Box, sync::Arc};
+use alloy_consensus::TxEip8141;
+use alloy_eips::eip8141::{Frame, FrameReceipt};
+use alloy_primitives::{Address, B256, Log, U256};
 use auto_impl::auto_impl;
 use core::{mem::ManuallyDrop, ptr};
 
@@ -149,6 +152,14 @@ pub trait Inspector<T: EvmTypesHost>: NonStaticAny {
         let _ = host;
     }
 
+    /// Called after a transaction handler returns successfully, including a transaction whose
+    /// execution reverted. `count` is the surviving transaction log count after handler-level
+    /// rollbacks, even when receipt log collection is disabled.
+    #[inline]
+    fn logs_end(&mut self, count: usize) {
+        let _ = count;
+    }
+
     /// Called before a call message executes.
     ///
     /// The interpreter is the currently running frame whose instruction produced the message; for
@@ -227,6 +238,43 @@ pub trait Inspector<T: EvmTypesHost>: NonStaticAny {
         let _ = value;
         let _ = host;
     }
+
+    /// Reports a paid EIP-8151 code-class read, including rejected signers and reverted calls.
+    fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        let _ = (address, digest, permitted);
+    }
+
+    /// Starts a frame transaction with its shared payload and prepared gas before frame entry.
+    fn frame_transaction_start(
+        &mut self,
+        tx: &Arc<TxEip8141>,
+        gas: &FrameGas,
+        host: &mut T::Host<'_>,
+    ) {
+        let _ = (tx, gas, host);
+    }
+
+    /// Starts an ordered top-level frame, including entries that fail before dispatch.
+    fn frame_start(&mut self, index: usize, frame: &Frame, host: &mut T::Host<'_>) {
+        let _ = (index, frame, host);
+    }
+
+    /// Reports an executed or skipped frame. Later rollback may revise its state gas and logs.
+    fn frame_end(
+        &mut self,
+        index: usize,
+        receipt: &FrameReceipt,
+        output: &alloy_primitives::Bytes,
+        stop: crate::interpreter::InstrStop,
+        host: &mut T::Host<'_>,
+    ) {
+        let _ = (index, receipt, output, stop, host);
+    }
+
+    /// Reconciles traces with final canonical outcomes after rollback and settlement.
+    fn frame_transaction_end(&mut self, result: &crate::TxResult<T>, host: &mut T::Host<'_>) {
+        let _ = (result, host);
+    }
 }
 
 /// Erases `inspector` into a box, reusing the box when it already is a `Box<dyn Inspector<T>>`, so
@@ -292,6 +340,12 @@ impl<T: EvmTypesHost, L: Inspector<T>, R: Inspector<T>> Inspector<T> for (L, R) 
     }
 
     #[inline]
+    fn logs_end(&mut self, count: usize) {
+        self.0.logs_end(count);
+        self.1.logs_end(count);
+    }
+
+    #[inline]
     fn call(
         &mut self,
         interp: &mut Interpreter<'_, '_, T>,
@@ -346,6 +400,47 @@ impl<T: EvmTypesHost, L: Inspector<T>, R: Inspector<T>> Inspector<T> for (L, R) 
         self.0.selfdestruct(contract, target, value, host);
         self.1.selfdestruct(contract, target, value, host);
     }
+    #[inline]
+    fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        self.0.ecrecover(address, digest, permitted);
+        self.1.ecrecover(address, digest, permitted);
+    }
+
+    #[inline]
+    fn frame_transaction_start(
+        &mut self,
+        tx: &Arc<TxEip8141>,
+        gas: &FrameGas,
+        host: &mut T::Host<'_>,
+    ) {
+        self.0.frame_transaction_start(tx, gas, host);
+        self.1.frame_transaction_start(tx, gas, host);
+    }
+
+    #[inline]
+    fn frame_start(&mut self, index: usize, frame: &Frame, host: &mut T::Host<'_>) {
+        self.0.frame_start(index, frame, host);
+        self.1.frame_start(index, frame, host);
+    }
+
+    #[inline]
+    fn frame_end(
+        &mut self,
+        index: usize,
+        receipt: &FrameReceipt,
+        output: &alloy_primitives::Bytes,
+        stop: crate::interpreter::InstrStop,
+        host: &mut T::Host<'_>,
+    ) {
+        self.0.frame_end(index, receipt, output, stop, host);
+        self.1.frame_end(index, receipt, output, stop, host);
+    }
+
+    #[inline]
+    fn frame_transaction_end(&mut self, result: &crate::TxResult<T>, host: &mut T::Host<'_>) {
+        self.0.frame_transaction_end(result, host);
+        self.1.frame_transaction_end(result, host);
+    }
 }
 
 /// Forwards every hook to the inner inspector when present; `None` behaves like
@@ -381,6 +476,13 @@ impl<T: EvmTypesHost, I: Inspector<T>> Inspector<T> for Option<I> {
     fn log(&mut self, log: &Log, host: &mut T::Host<'_>) {
         if let Some(inspector) = self {
             inspector.log(log, host);
+        }
+    }
+
+    #[inline]
+    fn logs_end(&mut self, count: usize) {
+        if let Some(inspector) = self {
+            inspector.logs_end(count);
         }
     }
 
@@ -436,6 +538,52 @@ impl<T: EvmTypesHost, I: Inspector<T>> Inspector<T> for Option<I> {
     ) {
         if let Some(inspector) = self {
             inspector.selfdestruct(contract, target, value, host);
+        }
+    }
+    #[inline]
+    fn ecrecover(&mut self, address: Address, digest: B256, permitted: bool) {
+        if let Some(inspector) = self {
+            inspector.ecrecover(address, digest, permitted);
+        }
+    }
+
+    #[inline]
+    fn frame_transaction_start(
+        &mut self,
+        tx: &Arc<TxEip8141>,
+        gas: &FrameGas,
+        host: &mut T::Host<'_>,
+    ) {
+        if let Some(inspector) = self {
+            inspector.frame_transaction_start(tx, gas, host);
+        }
+    }
+
+    #[inline]
+    fn frame_start(&mut self, index: usize, frame: &Frame, host: &mut T::Host<'_>) {
+        if let Some(inspector) = self {
+            inspector.frame_start(index, frame, host);
+        }
+    }
+
+    #[inline]
+    fn frame_end(
+        &mut self,
+        index: usize,
+        receipt: &FrameReceipt,
+        output: &alloy_primitives::Bytes,
+        stop: crate::interpreter::InstrStop,
+        host: &mut T::Host<'_>,
+    ) {
+        if let Some(inspector) = self {
+            inspector.frame_end(index, receipt, output, stop, host);
+        }
+    }
+
+    #[inline]
+    fn frame_transaction_end(&mut self, result: &crate::TxResult<T>, host: &mut T::Host<'_>) {
+        if let Some(inspector) = self {
+            inspector.frame_transaction_end(result, host);
         }
     }
 }

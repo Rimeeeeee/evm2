@@ -479,7 +479,7 @@ mod tests {
     /// equal revisions.
     #[test]
     fn selector_runs_the_instruction_of_its_own_spec() {
-        for spec in SpecId::FRONTIER as u32..=SpecId::AMSTERDAM as u32 {
+        for spec in SpecId::FRONTIER as u32..=SpecId::BOGOTA as u32 {
             let spec_id = SpecId::try_from_u32(spec).unwrap();
             let message = Message::<TestTypes> {
                 code: legacy_bytecode([SPEC_OPCODE, op::STOP]),
