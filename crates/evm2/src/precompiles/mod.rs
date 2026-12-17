@@ -5,48 +5,14 @@ use crate::{
     evm::{PrewarmSet, precompile::PrecompileProvider},
     interpreter::{GasTracker, Message},
 };
-#[cfg(feature = "std")]
-use alloc::boxed::Box;
 use alloc::{borrow::Cow, vec::Vec};
 use alloy_primitives::Address;
+use arrayref as _;
+
+#[cfg(feature = "std")]
+use alloc::boxed::Box;
 #[cfg(feature = "std")]
 use core::any::{Any, TypeId};
-
-pub mod blake2;
-pub mod bls12_381;
-pub mod bls12_381_const;
-pub mod bls12_381_utils;
-pub mod bn254;
-mod crypto;
-pub use crypto::{Crypto, DefaultCrypto, crypto, install_crypto};
-
-pub mod hash;
-pub mod identity;
-pub mod kzg_point_evaluation;
-pub mod modexp;
-pub mod secp256k1;
-pub mod secp256r1;
-
-mod id;
-pub use id::PrecompileId;
-
-mod table;
-pub use table::*;
-
-/// EIP-7823 constants.
-pub(crate) mod eip7823 {
-    /// Each of the modexp length inputs must be less than or equal to 1024 bytes.
-    pub(crate) const INPUT_SIZE_LIMIT: usize = 1024;
-}
-
-mod result;
-pub use result::{PrecompileError, PrecompileHalt, PrecompileResult};
-
-pub(crate) use crate::{
-    evm::precompile::PrecompileOutput,
-    once_lock::OnceLock,
-    utils::{calc_linear_cost, u64_to_address},
-};
 
 // Silence backend dependency lints when another backend takes precedence.
 core::cfg_select! {
@@ -59,8 +25,6 @@ core::cfg_select! {
     }
     _ => {}
 }
-
-use arrayref as _;
 
 // silence arkworks-bls12-381 lint as blst will be used as default if both are enabled.
 core::cfg_select! {
@@ -80,6 +44,44 @@ use aurora_engine_modexp as _;
 // silence p256 lint as aws-lc-rs will be used if both are enabled.
 #[cfg(feature = "p256-aws-lc-rs")]
 use p256 as _;
+
+pub(crate) use crate::{
+    evm::precompile::PrecompileOutput,
+    once_lock::OnceLock,
+    utils::{calc_linear_cost, u64_to_address},
+};
+
+pub mod blake2;
+pub mod bls12_381;
+pub mod bls12_381_const;
+pub mod bls12_381_utils;
+pub mod bn254;
+mod crypto;
+pub use crypto::{Crypto, DefaultCrypto, crypto, install_crypto};
+
+pub mod frame_verifiers;
+pub mod hash;
+pub mod identity;
+pub mod kzg_point_evaluation;
+pub mod modexp;
+pub mod secp256k1;
+pub mod secp256r1;
+
+mod id;
+pub use id::PrecompileId;
+
+mod table;
+pub use table::*;
+
+pub(crate) mod eip7823 {
+    //! EIP-7823 constants.
+
+    /// Each of the modexp length inputs must be less than or equal to 1024 bytes.
+    pub(crate) const INPUT_SIZE_LIMIT: usize = 1024;
+}
+
+mod result;
+pub use result::{PrecompileError, PrecompileHalt, PrecompileResult};
 
 /// Default precompile provider.
 #[derive(Clone, Debug)]
@@ -187,7 +189,7 @@ impl<T: EvmTypesHost> PrecompileProvider<T> for Precompiles<T> {
 }
 
 #[cfg(feature = "std")]
-type BasePrecompileCache<T> = [OnceLock<PrecompileMap<T>>; 7];
+type BasePrecompileCache<T> = [OnceLock<PrecompileMap<T>>; 8];
 
 /// Append-only list of the [`BasePrecompileCache`] of each host type, starting at
 /// [`BASE_PRECOMPILES`].
@@ -227,6 +229,7 @@ fn cached_base_precompiles<T: EvmTypesHost>(spec: SpecId) -> &'static Precompile
         SpecId::CANCUN => 4,
         SpecId::PRAGUE => 5,
         SpecId::OSAKA | SpecId::AMSTERDAM => 6,
+        SpecId::BOGOTA => 7,
     };
 
     shared_base_precompiles::<T>()

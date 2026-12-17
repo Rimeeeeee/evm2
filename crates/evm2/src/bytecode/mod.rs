@@ -200,6 +200,19 @@ impl Bytecode {
         Self::from_valid_eip7702(raw)
     }
 
+    /// Creates an EIP-7851 delegation with protocol ECDSA authentication disabled.
+    #[inline]
+    pub fn new_eip7851(address: Address) -> Self {
+        let raw: Bytes = [EIP7702_MAGIC_BYTES, &[1], &address[..]].concat().into();
+        Self::from_valid_eip7702(raw)
+    }
+
+    /// Whether this delegation has irreversibly disabled protocol ECDSA authentication.
+    #[inline]
+    pub fn is_ecdsa_disabled(&self) -> bool {
+        self.is_eip7702() && self.original_byte_slice()[2] == 1
+    }
+
     /// Creates a new raw [`Bytecode`].
     ///
     /// Returns an error on incorrect bytecode format.
@@ -243,7 +256,7 @@ impl Bytecode {
         if !bytes.starts_with(EIP7702_MAGIC_BYTES) {
             return Err(Eip7702DecodeError::InvalidMagic);
         }
-        if bytes[2] != EIP7702_VERSION {
+        if bytes[2] != EIP7702_VERSION && bytes[2] != 1 {
             return Err(Eip7702DecodeError::UnsupportedVersion);
         }
         Ok(())
@@ -505,17 +518,24 @@ mod tests {
 
         let mut raw = [0u8; EIP7702_BYTECODE_LEN];
         raw[..2].copy_from_slice(EIP7702_MAGIC_BYTES);
-        raw[2] = 1;
+        raw[2] = 2;
         assert_eq!(
             Bytecode::new_eip7702_raw(Bytes::from(raw)),
             Err(Eip7702DecodeError::UnsupportedVersion)
         );
+
+        raw[2] = 1;
+        let retired = Bytecode::new_eip7702_raw(Bytes::from(raw)).unwrap();
+        assert!(retired.is_eip7702());
+        assert!(retired.is_ecdsa_disabled());
+        assert_eq!(retired.eip7702_address(), Some(Address::ZERO));
 
         raw[2] = EIP7702_VERSION;
         raw[3..7].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
         let raw = Bytes::from(raw);
         let bytecode = Bytecode::new_eip7702_raw(raw.clone()).unwrap();
         assert!(bytecode.is_eip7702());
+        assert!(!bytecode.is_ecdsa_disabled());
         assert_eq!(bytecode.eip7702_address(), Some(Address::from_slice(&raw[3..])));
         assert_eq!(bytecode.original_bytes(), raw);
     }
