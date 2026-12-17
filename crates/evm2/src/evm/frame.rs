@@ -7,7 +7,7 @@ use crate::{
     Evm, EvmFeatures, EvmTypes, EvmTypesHost, HostError,
     bytecode::Bytecode,
     ethereum::eip8141::FrameValidationResult,
-    interpreter::{GasTracker, InstrStop, Message, MessageResult, MessageResultExt},
+    interpreter::{GasTracker, InstrStop, Message, MessageResult, MessageResultExt, op},
     registry::HandlerResult,
     version::GasId,
 };
@@ -602,17 +602,20 @@ impl<T: EvmTypes> Inspector<T> for PureInspector<'_, T> {
 }
 
 /// Whether every instruction can run without the pure-context inspector.
-/// Scan immediates as data; code with forbidden instructions retains the interpreter guard,
-/// including when those instructions are unreachable. STATICCALL targets are checked by the host.
+///
+/// Skip only PUSH data, matching legacy JUMPDEST analysis. Code with forbidden instructions
+/// retains the guard even when those instructions are unreachable. STATICCALL targets are
+/// checked by the host.
 pub(super) fn can_run_pure_uninspected(code: &[u8]) -> bool {
     let mut pc = 0;
     while let Some(&opcode) = code.get(pc) {
         if !is_pure_opcode(opcode) {
             return false;
         }
-        pc += 1 + usize::from(
-            crate::interpreter::opcode::OpCode::new_or_unknown(opcode).immediate_size(),
-        );
+        pc += match opcode {
+            op::PUSH1..=op::PUSH32 => usize::from(opcode - op::PUSH1) + 2,
+            _ => 1,
+        };
     }
     true
 }
