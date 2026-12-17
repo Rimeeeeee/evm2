@@ -26,23 +26,15 @@ use std::sync::{
 const VERIFIER: Address = Address::with_last_byte(0xc1);
 
 fn proof(target: Address, msg: B256, witness: &[u8], gas: u64) -> Frame {
-    let mut data = B256::repeat_byte(1).to_vec();
-    data.extend_from_slice(msg.as_slice());
-    data.extend_from_slice(witness);
     Frame {
-        mode: FrameMode::Proof,
-        target: target.into(),
-        data: data.into(),
         limits: FrameLimits { execution: gas, state: 0 },
-        ..Default::default()
+        ..common::proof(target, B256::repeat_byte(1), msg, witness)
     }
 }
 
 #[test]
 fn protocol_verifiers_are_never_registered_as_precompiles() {
-    for spec in
-        [SpecId::OSAKA, SpecId::AMSTERDAM, SpecId::BOGOTA, SpecId::AMSTERDAM, SpecId::BOGOTA]
-    {
+    for spec in [SpecId::OSAKA, SpecId::AMSTERDAM, SpecId::BOGOTA] {
         let precompiles = Precompiles::<evm2::BaseEvmTypes>::base(spec);
         for address in [SECP256K1_VERIFIER, LEANSPHINCS_VERIFIER] {
             assert!(!precompiles.as_map().contains(&address));
@@ -375,46 +367,12 @@ fn protocol_verifiers_and_ordinary_addresses_resolve_calls() {
 }
 
 #[test]
-fn bogota_rejects_removed_extensions() {
+fn removed_transaction_parameters_are_undefined() {
     let db = common::database([(SENDER, APPROVE_BOTH)]);
     let mut evm = common::evm(db);
-    for (mut tx, error) in [
-        (
-            payload(vec![proof(VERIFIER, B256::ZERO, &[], 4000), frame(FrameMode::Verify, SENDER)]),
-            FrameTransactionError::ReservedFrameFlag,
-        ),
-        (
-            payload(vec![frame(FrameMode::Verify, SENDER)]),
-            FrameTransactionError::NoncePayloadMismatch,
-        ),
-    ] {
-        if error == FrameTransactionError::ReservedFrameFlag {
-            tx.frames[0].flags = 8;
-        }
-        if error == FrameTransactionError::NoncePayloadMismatch {
-            tx.nonce_keys = Some(vec![U256::ZERO]);
-        }
-        assert_eq!(
-            evm.transact(&recovered(tx)).unwrap_err(),
-            HandlerError::InvalidFrameTransaction(error)
-        );
-    }
-    let version = *evm.version();
-    let canonical = payload(vec![frame(FrameMode::Verify, SENDER)]);
-    let mut keyed = canonical.clone();
-    keyed.nonce_keys = Some(vec![U256::ONE]);
-    assert_eq!(
-        evm2::ethereum::eip8141::FrameGas::calculate(&keyed, &version),
-        evm2::ethereum::eip8141::FrameGas::calculate(&canonical, &version)
-    );
-    assert_eq!(
-        evm.transact(&recovered(keyed)).unwrap_err(),
-        HandlerError::InvalidFrameTransaction(FrameTransactionError::NoncePayloadMismatch)
-    );
     for selector in 12..=15 {
-        let mut tx =
+        let tx =
             payload(vec![frame(FrameMode::Verify, SENDER), frame(FrameMode::Sender, VERIFIER)]);
-        tx.nonce_keys = Some(vec![]);
         evm.overlay_db_mut().insert_account_info(
             &VERIFIER,
             AccountInfo::default()

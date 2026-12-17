@@ -23,7 +23,7 @@ use alloy_eips::{
     eip4844::{DATA_GAS_PER_BLOB, VERSIONED_HASH_VERSION_KZG},
     eip8141::{
         ENTRY_POINT, FRAME_TX_INTRINSIC_COST, FRAME_TX_PER_FRAME_COST, Frame, FrameGasUsed,
-        FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES,
+        FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES, PROOF_CLAIM_LENGTH,
     },
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
@@ -121,34 +121,26 @@ impl FrameGas {
             sum(FRAME_TX_INTRINSIC_COST, mul(tx.frames.len() as u64, FRAME_TX_PER_FRAME_COST)?)?,
             value_transfer_gas,
         )?;
-        let mut fields = tx.frames.iter().map(|frame| {
-            if frame.mode == FrameMode::Proof {
-                &frame.data[..frame.data.len().min(64)]
+        let tokens = tx.frames.iter().try_fold(0, |tokens, frame| {
+            let bytes = if frame.mode == FrameMode::Proof {
+                &frame.data[..frame.data.len().min(PROOF_CLAIM_LENGTH)]
             } else {
                 frame.data.as_ref()
-            }
-        });
-        let tokens = fields.try_fold(0, |tokens, bytes| {
+            };
             let (data_tokens, _) = gp
                 .checked_tx_calldata_tokens(bytes)
                 .ok_or(invalid(FrameTransactionError::GasLimitOverflow))?;
-            sum(tokens, data_tokens)
+            // Proof contents are elided even for explicit messages; only their length is priced.
+            let elided_tokens = if frame.mode == FrameMode::Proof {
+                mul(
+                    frame.data.len().saturating_sub(PROOF_CLAIM_LENGTH) as u64,
+                    gp.get(GasId::TxTokenNonZeroByteMultiplier),
+                )?
+            } else {
+                0
+            };
+            sum(sum(tokens, data_tokens)?, elided_tokens)
         })?;
-        // Proof contents are elided even for explicit messages; their price depends only on length.
-        let elided_tokens = tx
-            .frames
-            .iter()
-            .filter(|frame| frame.mode == FrameMode::Proof)
-            .try_fold(0, |total, frame| {
-                sum(
-                    total,
-                    mul(
-                        frame.data.len().saturating_sub(64) as u64,
-                        gp.get(GasId::TxTokenNonZeroByteMultiplier),
-                    )?,
-                )
-            })?;
-        let tokens = sum(tokens, elided_tokens)?;
         let intrinsic = sum(base, mul(tokens, gp.get(GasId::TxTokenCost))?)?;
         let encoded_bytes =
             tx.frames.iter().try_fold(0, |bytes, frame| sum(bytes, frame.length() as u64))?;

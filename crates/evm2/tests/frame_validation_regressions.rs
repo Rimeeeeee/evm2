@@ -1,4 +1,5 @@
-//! Static frame validation, nonce domains, and first-error ordering before database access.
+//! Static frame validation, reserved nonce payloads, and first-error ordering before database
+//! access.
 
 mod common;
 
@@ -190,6 +191,11 @@ fn malformed_frame_structure_and_nonce_schemas_are_rejected_without_reads() {
                 tx.frames.push(expiry);
             },
             FrameTransactionError::MalformedExpiryVerifier,
+        ),
+        (
+            "reserved nonce payload",
+            |tx| tx.nonce_keys = Some(vec![U256::ZERO]),
+            FrameTransactionError::NoncePayloadMismatch,
         ),
         (
             "17 nonce keys",

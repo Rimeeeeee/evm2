@@ -194,6 +194,8 @@ fn intrinsic_reservation_matches_locked_shared_schedule() {
     let mut omitted = tx.clone();
     omitted.nonce_keys = None;
     assert_eq!(FrameGas::calculate(&tx, &version), FrameGas::calculate(&omitted, &version));
+    omitted.nonce_keys = Some(vec![U256::ONE]);
+    assert_eq!(FrameGas::calculate(&tx, &version), FrameGas::calculate(&omitted, &version));
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     assert_eq!(
         gas.intrinsic,

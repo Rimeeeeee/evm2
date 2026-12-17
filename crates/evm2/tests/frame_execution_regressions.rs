@@ -508,7 +508,6 @@ mod sequences {
 
     use super::*;
 
-    use alloy_consensus::TxEip8141;
     use alloy_eips::eip8141::{Frame, FrameMode, FrameStatus};
     use alloy_primitives::{Address, Bytes, U256};
     use common::{APPROVE_BOTH, BODY, SENDER};
@@ -611,10 +610,7 @@ mod sequences {
                     }
                     frames.push(f);
                 }
-                let tx = common::recovered(TxEip8141 {
-                    nonce_keys: Some(vec![]),
-                    ..common::payload(frames)
-                });
+                let tx = common::recovered(common::payload(frames));
                 let mut plain_evm = evm();
                 let plain = plain_evm
                     .transact(&tx)

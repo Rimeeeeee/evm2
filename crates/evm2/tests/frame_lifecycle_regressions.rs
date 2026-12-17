@@ -2,10 +2,9 @@
 
 mod common;
 
-use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode, FrameStatus};
 use alloy_primitives::{Address, B256, U256};
-use common::{APPROVE_BOTH, BODY, SENDER, recovered, set_version, stored};
+use common::{APPROVE_BOTH, BODY, SENDER, payload, recovered, set_version, stored};
 use evm2::{
     BaseEvmTypes, Evm, EvmFeatures,
     registry::{FrameTransactionError, HandlerError},
@@ -20,10 +19,6 @@ fn frame(mode: FrameMode, target: Address, flags: u8) -> Frame {
         limits: FrameLimits { execution: 150_000, state: 300_000 },
         ..common::frame(mode, target)
     }
-}
-
-fn payload(frames: Vec<Frame>, keys: Vec<U256>) -> TxEip8141 {
-    TxEip8141 { nonce_keys: Some(keys), ..common::payload(frames) }
 }
 
 fn evm(sender: &[u8], body: &[u8]) -> Evm<'static, BaseEvmTypes> {
@@ -42,7 +37,7 @@ fn set_placeholders(evm: &mut Evm<'_, BaseEvmTypes>, enabled: bool) {
 }
 
 #[test]
-fn committed_canonical_message_proofs_are_rejected_even_in_simulation() {
+fn reserved_proof_flags_are_rejected_even_in_simulation() {
     for placeholders in [false, true] {
         let mut evm = evm(APPROVE_BOTH, &[]);
         set_placeholders(&mut evm, placeholders);
@@ -53,7 +48,7 @@ fn committed_canonical_message_proofs_are_rejected_even_in_simulation() {
             &[],
         );
         claim.flags = 8;
-        let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
+        let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)]);
         assert_eq!(
             evm.transact(&recovered(tx)).unwrap_err(),
             HandlerError::InvalidFrameTransaction(FrameTransactionError::ReservedFrameFlag)
@@ -71,10 +66,10 @@ fn only_omitted_protocol_proofs_are_waived_by_explicit_simulation_mode() {
             let mut evm = evm(APPROVE_BOTH, &[]);
             set_placeholders(&mut evm, placeholders);
             let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, &[]);
-            let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
+            let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)]);
             assert_eq!(evm.transact(&recovered(tx)).is_ok(), placeholders);
             let claim = common::proof(verifier, B256::repeat_byte(1), B256::ZERO, &[1]);
-            let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)], vec![]);
+            let tx = payload(vec![claim, frame(FrameMode::Verify, SENDER, 3)]);
             assert!(evm.transact(&recovered(tx)).is_err());
         }
     }
@@ -91,7 +86,7 @@ fn nested_approval_commits_only_after_its_parent_succeeds() {
     let mut evm = evm(&delegating_sender(&[0x00]), APPROVE_BOTH);
     let mut delegated = frame(FrameMode::Default, SENDER, 3);
     delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
-    let tx = recovered(payload(vec![delegated], vec![]));
+    let tx = recovered(payload(vec![delegated]));
     let result = evm.transact(&tx).unwrap().commit();
     assert!(result.status);
     let outcome = result.frame.unwrap();
@@ -106,7 +101,7 @@ fn reverted_or_halted_parent_discards_nested_approval_and_nonce_debits() {
         let mut evm = evm(&delegating_sender(parent_exit), APPROVE_BOTH);
         let mut delegated = frame(FrameMode::Default, SENDER, 3);
         delegated.data = U256::from(1).to_be_bytes::<32>().to_vec().into();
-        let tx = recovered(payload(vec![delegated, frame(FrameMode::Verify, SENDER, 3)], vec![]));
+        let tx = recovered(payload(vec![delegated, frame(FrameMode::Verify, SENDER, 3)]));
         let result = evm.transact(&tx).unwrap().commit();
         assert!(result.status);
         let outcome = result.frame.unwrap();
@@ -136,7 +131,7 @@ fn atomic_restore_rollback_restores_the_original_frames_state_gas_ownership() {
             restore.limits.state = 0;
             frames.push(restore);
         }
-        let result = evm.transact(&recovered(payload(frames, vec![]))).unwrap().commit();
+        let result = evm.transact(&recovered(payload(frames))).unwrap().commit();
         let outcome = result.frame.unwrap();
         let slot_cost = evm.version().gas_params.get(GasId::SstoreSetState);
         assert_eq!(outcome.receipts[1].gas_used.state, if final_restore { 0 } else { slot_cost });
@@ -155,7 +150,7 @@ fn later_frame_can_cancel_an_earlier_frames_storage_clear_refund() {
     let clear = frame(FrameMode::Sender, BODY, 0);
     let mut rewrite = frame(FrameMode::Sender, BODY, 0);
     rewrite.data = U256::from(9).to_be_bytes::<32>().to_vec().into();
-    let tx = recovered(payload(vec![frame(FrameMode::Verify, SENDER, 3), clear, rewrite], vec![]));
+    let tx = recovered(payload(vec![frame(FrameMode::Verify, SENDER, 3), clear, rewrite]));
     let result = evm.transact(&tx).unwrap().commit();
     assert_eq!(result.refunded, 0);
     assert_eq!(result.state_gas_spent, 0);
@@ -172,7 +167,7 @@ fn a_nested_external_callee_cannot_approve_the_top_level_targets_scope() {
         0x60, 3, 0x60, 32, 0x5f, 0xaa,
     ]);
     let mut evm = evm(&sender, APPROVE_BOTH);
-    let tx = recovered(payload(vec![frame(FrameMode::Default, SENDER, 3)], vec![]));
+    let tx = recovered(payload(vec![frame(FrameMode::Default, SENDER, 3)]));
     let result = evm.transact(&tx).unwrap().commit();
     let outcome = result.frame.unwrap();
     assert_eq!(outcome.payer, SENDER);
@@ -446,7 +441,6 @@ mod async_validation {
                 max_fee: U256::from(1_000_000),
                 max_priority_fee_per_gas: U256::ONE,
             },
-            nonce_keys: Some(vec![]),
             ..common::payload(vec![common::frame(FrameMode::Verify, SENDER)])
         })
     }
