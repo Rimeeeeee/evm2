@@ -13,7 +13,7 @@ use evm2::{
     bytecode::Bytecode,
     ethereum::TxEnvelope,
     evm::AccountInfo,
-    interpreter::{GasTracker, Host, InstrStop, Message, MessageKind},
+    interpreter::{GasTracker, Host, InstrStop, Message, MessageKind, op},
     precompiles::frame_verifiers,
     registry::{FrameTransactionError, HandlerError},
 };
@@ -179,8 +179,15 @@ fn proof_data_is_hidden_even_for_zero_length_copy() {
 
 #[test]
 fn proof_runner_requires_statically_pure_code() {
-    // VERIFY visits the runner in both cases. An unreachable ADDRESS rules out the proof fast path.
-    for (code, expected_calls) in [(&[0x00][..], 2), (&[0x00, 0x30][..], 1)] {
+    // VERIFY always visits the runner. Only PUSH hides ADDRESS from the proof purity scan.
+    for (code, expected_calls) in [
+        (&[op::STOP][..], 2),
+        (&[op::STOP, op::ADDRESS][..], 1),
+        (&[op::STOP, op::PUSH1, op::ADDRESS][..], 2),
+        (&[op::STOP, op::DUPN, op::ADDRESS][..], 1),
+        (&[op::STOP, op::SWAPN, op::ADDRESS][..], 1),
+        (&[op::STOP, op::EXCHANGE, op::ADDRESS][..], 1),
+    ] {
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code)]);
         let mut evm = common::evm(db);
         let calls = Arc::new(AtomicUsize::new(0));
