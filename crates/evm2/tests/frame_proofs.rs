@@ -6,7 +6,7 @@ use alloy_consensus::{TxLegacy, transaction::Recovered};
 use alloy_eips::eip8141::{
     Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER,
 };
-use alloy_primitives::{Address, B256, TxKind, U256, address, keccak256};
+use alloy_primitives::{Address, B256, TxKind, U256, address};
 use common::{APPROVE_BOTH, BODY, SENDER, frame, payload, recovered};
 use evm2::{
     Precompiles, SpecId,
@@ -26,7 +26,8 @@ use std::sync::{
 const VERIFIER: Address = Address::with_last_byte(0xc1);
 
 fn proof(target: Address, msg: B256, witness: &[u8], gas: u64) -> Frame {
-    let mut data = B256::repeat_byte(1).to_vec();
+    let mut data = vec![32, 32];
+    data.extend_from_slice(&[1; 32]);
     data.extend_from_slice(msg.as_slice());
     data.extend_from_slice(witness);
     Frame {
@@ -53,8 +54,8 @@ fn protocol_verifiers_are_never_registered_as_precompiles() {
 #[test]
 fn malformed_verifier_inputs_fail_and_consume_every_forwarded_gas_unit() {
     for (run, cost, len) in [
-        (frame_verifiers::secp256k1 as fn(&[u8], &mut GasTracker) -> _, 3000, 129),
-        (frame_verifiers::leansphincs, 21200, 5746),
+        (frame_verifiers::secp256k1 as fn(&[u8], &mut GasTracker) -> _, 3000, 131),
+        (frame_verifiers::leansphincs, 23500, 6854),
     ] {
         for length in [0, 63, len - 1, len, len + 1] {
             let mut gas = GasTracker::new_isolated(cost + 100, 0);
@@ -69,31 +70,19 @@ fn malformed_verifier_inputs_fail_and_consume_every_forwarded_gas_unit() {
 
 #[test]
 fn leansphincs_claim_mapping_and_mutations_use_the_exact_verifier_abi() {
-    let mut input = leansphincs_input(B256::repeat_byte(3));
-    assert_eq!(input.len(), 5746);
+    let mut input = leansphincs_input([3; 40]);
+    assert_eq!(input.len(), 6854);
     let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS + 1, 0);
     let output = frame_verifiers::leansphincs(&input, &mut gas).unwrap();
     assert_eq!(output.into_bytes().as_ref(), U256::ONE.to_be_bytes::<32>());
     assert_eq!(gas.remaining(), 1);
-    for offset in [0, 31, 32, 63, 64, 99, 100, 1000, 5745] {
+    for offset in [0, 1, 2, 41, 42, 81, 82, 1000, 6853] {
         input[offset] ^= 1;
         let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS + 100, 0);
         assert!(frame_verifiers::leansphincs(&input, &mut gas).is_err());
         assert_eq!(gas.remaining(), 0);
         input[offset] ^= 1;
     }
-    let mut wrong_padding = input.clone();
-    let signature = lean_sphincs::sign(&[11; lean_sphincs::SECRET_KEY_LEN], &[3; 36]);
-    wrong_padding[100..].copy_from_slice(&signature.to_bytes());
-    let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS, 0);
-    assert!(frame_verifiers::leansphincs(&wrong_padding, &mut gas).is_err());
-    assert_eq!(gas.remaining(), 0);
-    input[64] ^= 1;
-    let key = keccak256(&input[64..100]);
-    input[..32].copy_from_slice(key.as_slice());
-    let mut gas = GasTracker::new_isolated(frame_verifiers::LEANSPHINCS_GAS, 0);
-    assert!(frame_verifiers::leansphincs(&input, &mut gas).is_err());
-    assert_eq!(gas.remaining(), 0);
 }
 
 #[test]
@@ -151,8 +140,8 @@ fn pure_verifiers_reject_context_state_calls_and_unknown_extensions() {
 #[test]
 fn zero_message_is_resolved_for_the_verifier_without_mutating_the_encoded_claim() {
     for message in [B256::ZERO, B256::repeat_byte(3)] {
-        // Return failure unless CALLDATALOAD(32) is nonzero.
-        let code = [0x60, 32, 0x35, 0x15, 0x60, 8, 0x57, 0x00, 0x5b, 0x5f, 0x5f, 0xfd];
+        // Return failure unless the 32-byte message is nonzero.
+        let code = [0x60, 34, 0x35, 0x15, 0x60, 8, 0x57, 0x00, 0x5b, 0x5f, 0x5f, 0xfd];
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
         let tx =
@@ -245,7 +234,7 @@ fn proof_verifiers_reject_empty_code_delegation_and_stateful_ecrecover() {
 #[test]
 fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results() {
     for implicit_message in [false, true] {
-        let message = if implicit_message { B256::ZERO } else { B256::repeat_byte(3) };
+        let message = if implicit_message { [0; 40] } else { [3; 40] };
         let input = leansphincs_input(message);
         let budget = frame_verifiers::LEANSPHINCS_GAS + 1000;
         let claim = Frame {
@@ -259,11 +248,11 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
         let mut evm = common::evm(db);
         let mut tx = payload(vec![claim, frame(FrameMode::Verify, SENDER)]);
         if implicit_message {
-            let signature_hash = tx.signature_hash();
+            let signature_hash = tx.signing_hash_40();
             let mut input = leansphincs_input(signature_hash);
-            input[32..64].fill(0);
+            input[42..82].fill(0);
             tx.frames[0].data = input.into();
-            assert_eq!(tx.signature_hash(), signature_hash);
+            assert_eq!(tx.signing_hash_40(), signature_hash);
         }
         let tx = recovered(tx);
         let prefix = evm.validate_frame_prefix(&tx, 2).unwrap();
@@ -286,13 +275,11 @@ fn native_prefix_precheck_preserves_full_budget_charging_and_execution_results()
     }
 }
 
-fn leansphincs_input(message: B256) -> Vec<u8> {
+fn leansphincs_input(message: [u8; 40]) -> Vec<u8> {
     let seed = [11; lean_sphincs::SECRET_KEY_LEN];
-    let pk = lean_sphincs::key_gen(&seed).to_bytes();
-    let mut padded_message = [0; lean_sphincs::MESSAGE_LEN];
-    padded_message[..32].copy_from_slice(message.as_slice());
-    let signature = lean_sphincs::sign(&seed, &padded_message).to_bytes();
-    [keccak256(pk).as_slice(), message.as_slice(), &pk, &signature].concat()
+    let key = lean_sphincs::key_gen(&seed).to_bytes();
+    let signature = lean_sphincs::sign(&seed, &message).to_bytes();
+    [&[40, 40][..], &key, &message, &signature].concat()
 }
 
 #[test]

@@ -2,8 +2,9 @@ use super::{InspectMode, run_state};
 use crate::{
     EvmConfig, EvmTypesHost,
     interpreter::{
-        InstrStop, Interpreter, InterpreterState, Pc, RawStack, Result,
+        Host, InstrStop, Interpreter, InterpreterState, Pc, RawStack, Result,
         gas::RemainingGas,
+        op,
         private::{InstructionFlags, InstructionImplFn},
     },
 };
@@ -70,7 +71,13 @@ extern_table! {
                 tail_return!(tail_call_restore(pc, stack, remaining_gas, state, instructions));
             }
         }
-        if let Err(e) = pre_step::<T, C>(&mut remaining_gas, OP) {
+        let checked = if OP == op::SELFDESTRUCT && state.host().frame_transaction_active() {
+            state.set_output(0..0);
+            Err(InstrStop::Revert)
+        } else {
+            pre_step::<T, C>(&mut remaining_gas, OP)
+        };
+        if let Err(e) = checked {
             cold_path();
             state.set_result(Err(e));
             if M::INSPECT {

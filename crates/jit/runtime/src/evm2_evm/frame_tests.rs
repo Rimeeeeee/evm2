@@ -33,12 +33,18 @@ fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> Tx
         0x60, 2, 0x60, 32, 0x5f, 0x5f, 0xb2, // FRAMEDATACOPY
         0x5f, 0x35, 0x5f, 0x55, // Ordinary SSTORE, with isolated state gas
     ];
-    // The proof uses explicit all-ones key/message words and verifier 0xd0.
-    for _ in 0..2 {
+    // Write the length-prefixed claim at memory offset 64.
+    body_code.extend_from_slice(&[op::PUSH2, 32, 32, op::PUSH1, 34, op::MSTORE]);
+    for offset in [66, 98] {
         body_code.push(op::PUSH32);
         body_code.extend_from_slice(&[1; 32]);
+        body_code.extend_from_slice(&[op::PUSH1, offset, op::MSTORE]);
     }
     body_code.extend_from_slice(&[
+        op::PUSH1,
+        66,
+        op::PUSH1,
+        64,
         op::PUSH1,
         0xd0,
         op::HASCLAIM,
@@ -117,7 +123,7 @@ fn run(backend: Option<&JitBackend>, state: u64, revert: bool, opcode: u8) -> Tx
             mode: FrameMode::Proof,
             target: Address::with_last_byte(0xd0).into(),
             limits: FrameLimits { execution: 4000, state: 0 },
-            data: [vec![1; 64], b"abcd".to_vec()].concat().into(),
+            data: [&[32, 32][..], &[1; 64], b"abcd"].concat().into(),
             ..Default::default()
         },
     );
@@ -411,7 +417,7 @@ fn compiled_proofs_preserve_pure_context_checks_and_unreachable_code() {
                     Frame {
                         mode: FrameMode::Proof,
                         target: verifier.into(),
-                        data: Bytes::from(vec![1; 64]),
+                        data: Bytes::from([&[32, 32][..], &[1; 64]].concat()),
                         limits: FrameLimits { execution: 10_000, state: 0 },
                         ..Default::default()
                     },

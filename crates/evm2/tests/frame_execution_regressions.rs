@@ -291,7 +291,7 @@ fn additional_cases() -> Vec<Case> {
         0x51, 0x61, 0xc3, 0x50, 0xf1, 0x50, 0x00,
     ]);
     cases.push(base_case(
-        "created_then_sendall_stream",
+        "created_account_rejects_selfdestruct",
         &sendall,
         &[],
         vec![frame(FrameMode::Sender, BODY)],
@@ -416,11 +416,19 @@ fn assert_native_case(case: &Case, result: &Outcome) {
             created,
             Account { nonce: 1, code_hash: alloy_primitives::keccak256([0]), ..Default::default() },
         );
-    } else if name == "created_then_sendall_stream" {
-        // EIP-6780 deletes the account created and destroyed in this transaction.
-        executions[1] = 20_170 + gp.keccak256_word_cost(2);
+    } else if name == "created_account_rejects_selfdestruct" {
+        // The inner call reverts at SELFDESTRUCT and the created account survives.
+        executions[1] = 15_170 + gp.keccak256_word_cost(2);
         state[1] = gp.create_state_gas() + gp.code_deposit_state_gas(2);
         accounts.get_mut(&BODY).unwrap().nonce = 1;
+        accounts.insert(
+            BODY.create(0),
+            Account {
+                nonce: 1,
+                code_hash: alloy_primitives::keccak256([0x5f, 0xff]),
+                ..Default::default()
+            },
+        );
     } else if name == "sstore" || name.starts_with("paid_budget_") {
         executions[1] = 15_105;
 
@@ -1197,6 +1205,25 @@ mod extensions {
         assert_eq!(frame.receipts[1].status, FrameStatus::Failure);
         assert!(frame.outputs[1].is_empty());
     }
+}
+
+#[test]
+fn selfdestruct_reverts_a_frame_without_reading_the_stack_or_charging_gas() {
+    let execute = |opcode| {
+        let db = common::database([(SENDER, APPROVE_BOTH), (BODY, &[opcode])]);
+        let mut evm = common::evm(db);
+        let tx = common::recovered(common::payload(vec![
+            frame(FrameMode::Verify, SENDER),
+            frame(FrameMode::Sender, BODY),
+        ]));
+        evm.transact(&tx).unwrap().commit().frame.unwrap()
+    };
+
+    let stopped = execute(evm2::interpreter::op::STOP);
+    let reverted = execute(evm2::interpreter::op::SELFDESTRUCT);
+    assert_eq!(reverted.stops[1], InstrStop::Revert);
+    assert!(reverted.outputs[1].is_empty());
+    assert_eq!(reverted.receipts[1].gas_used, stopped.receipts[1].gas_used);
 }
 
 #[test]

@@ -783,7 +783,7 @@ fn execute_block<'a>(
         if let Some(expected_bal) = block_access_list(block) {
             let built = executor.take_block_access_list().unwrap_or_default();
             if let Err(kind) =
-                check_block_access_list(block_index, built, expected_bal, block_header(block))
+                check_block_access_list(block_index, built, expected_bal, block_header(block), spec)
             {
                 if should_fail {
                     return Ok(BlockResolution::Discard);
@@ -1282,6 +1282,7 @@ fn check_block_access_list(
     built: Bal,
     expected: &BlockAccessList,
     header: Option<&BlockHeader>,
+    spec: SpecId,
 ) -> Result<(), TestErrorKind> {
     let built = BlockAccessList::from(built);
 
@@ -1294,7 +1295,13 @@ fn check_block_access_list(
                 1 + account.storage_changes.len() as u64 + account.storage_reads.len() as u64
             })
             .sum();
-        let max_items = header.gas_limit.saturating_to::<u64>() / alloy_eip7928::ITEM_COST as u64;
+        let system_items = if spec.enables(SpecId::BOGOTA) {
+            evm2::evm::PQ_REGISTRATION_BAL_SYSTEM_ITEMS
+        } else {
+            0
+        };
+        let max_items = header.gas_limit.saturating_to::<u64>() / alloy_eip7928::ITEM_COST as u64
+            + system_items;
         if items > max_items {
             return Err(TestErrorKind::UnexpectedFailure(format!(
                 "block access list exceeds gas limit: {items} items exceeds limit of {max_items}"

@@ -574,6 +574,11 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
             goto_return!(fail InstrStop::OpcodeNotFound);
         }
 
+        if opcode == op::SELFDESTRUCT && self.bytecode.spec_id.enables(evm2::SpecId::BOGOTA) {
+            debug_assert!(data.is_stack_section_head());
+            self.call_fallible_builtin(Builtin::SelfDestructGuard, &[self.ecx]);
+        }
+
         // Pay static gas for the current section.
         debug_assert!(data.is_stack_section_head() || data.gas_section.is_empty());
         if data.is_stack_section_head() {
@@ -1161,6 +1166,10 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
             op::TSTORE => {
                 let sp = self.sp_after_inputs();
                 self.call_fallible_builtin(Builtin::Tstore, &[self.ecx, sp]);
+            }
+            op::VOUCH => {
+                let sp = self.sp_after_inputs();
+                self.call_fallible_builtin(Builtin::Vouch, &[self.ecx, sp]);
             }
             op::MCOPY => {
                 let sp = self.sp_after_inputs();

@@ -19,6 +19,7 @@ workspace = true
 evm2.workspace = true
 evm2-jit-context.workspace = true
 
+alloy-eips.workspace = true
 alloy-primitives.workspace = true
 paste.workspace = true
 

@@ -22,11 +22,12 @@ use alloy_consensus::TxEip8141;
 use alloy_eips::{
     eip4844::{DATA_GAS_PER_BLOB, VERSIONED_HASH_VERSION_KZG},
     eip8141::{
-        ENTRY_POINT, FRAME_TX_INTRINSIC_COST, FRAME_TX_PER_FRAME_COST, Frame, FrameGasUsed,
-        FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES,
+        DEFAULT_ACCOUNT, ENTRY_POINT, FRAME_TX_INTRINSIC_COST, FRAME_TX_PER_FRAME_COST, Frame,
+        FrameGasUsed, FrameMode, FrameReceipt, FrameStatus, MAX_FRAMES, ProofClaim,
+        SIGNATURE_FLOOR_GAS_PER_BYTE,
     },
 };
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, Bytes, U256};
 use alloy_rlp::Encodable;
 use core::marker::PhantomData;
 use derive_where::derive_where;
@@ -57,7 +58,7 @@ pub(crate) struct FrameGasReservation<'a> {
 #[derive(Clone, Debug)]
 pub struct PreparedFrameTx {
     pub(super) payload: Arc<TxEip8141>,
-    pub(super) signature_hash: B256,
+    pub(super) signature_hash: [u8; 40],
     pub(super) gas: FrameGas,
     /// Transaction-wide lower bound returned by GASPRICE.
     pub(super) gas_price: U256,
@@ -121,40 +122,31 @@ impl FrameGas {
             sum(FRAME_TX_INTRINSIC_COST, mul(tx.frames.len() as u64, FRAME_TX_PER_FRAME_COST)?)?,
             value_transfer_gas,
         )?;
-        let mut fields = tx.frames.iter().map(|frame| {
-            if frame.mode == FrameMode::Proof {
-                &frame.data[..frame.data.len().min(64)]
-            } else {
-                frame.data.as_ref()
-            }
-        });
-        let tokens = fields.try_fold(0, |tokens, bytes| {
+        let tokens = tx.frames.iter().try_fold(0, |total, frame| {
+            let (weighted, proof_len) = frame
+                .proof()
+                .map_or((frame.data.as_ref(), 0), |claim| (claim.encoded, claim.proof.len()));
             let (data_tokens, _) = gp
-                .checked_tx_calldata_tokens(bytes)
+                .checked_tx_calldata_tokens(weighted)
                 .ok_or(invalid(FrameTransactionError::GasLimitOverflow))?;
-            sum(tokens, data_tokens)
+            let proof_tokens = mul(proof_len as u64, gp.get(GasId::TxTokenNonZeroByteMultiplier))?;
+            sum(total, sum(data_tokens, proof_tokens)?)
         })?;
-        // Proof contents are elided even for explicit messages; their price depends only on length.
-        let elided_tokens = tx
-            .frames
-            .iter()
-            .filter(|frame| frame.mode == FrameMode::Proof)
-            .try_fold(0, |total, frame| {
-                sum(
-                    total,
-                    mul(
-                        frame.data.len().saturating_sub(64) as u64,
-                        gp.get(GasId::TxTokenNonZeroByteMultiplier),
-                    )?,
-                )
-            })?;
-        let tokens = sum(tokens, elided_tokens)?;
         let intrinsic = sum(base, mul(tokens, gp.get(GasId::TxTokenCost))?)?;
-        let encoded_bytes =
-            tx.frames.iter().try_fold(0, |bytes, frame| sum(bytes, frame.length() as u64))?;
+        let (regular, signatures) =
+            tx.frames.iter().try_fold((0, 0), |(regular, signatures), frame| {
+                let signature = frame.protocol_signature_len(tx.sender);
+                Ok::<_, HandlerError>((
+                    sum(regular, frame.length() as u64 - signature)?,
+                    sum(signatures, signature)?,
+                ))
+            })?;
         let floor_per_byte =
             mul(gp.get(GasId::TxFloorZeroByteMultiplier), gp.get(GasId::TxFloorCostPerToken))?;
-        let floor = sum(FRAME_TX_INTRINSIC_COST, mul(encoded_bytes, floor_per_byte)?)?;
+        let floor = sum(
+            FRAME_TX_INTRINSIC_COST,
+            sum(mul(regular, floor_per_byte)?, mul(signatures, SIGNATURE_FLOOR_GAS_PER_BYTE)?)?,
+        )?;
         // Positive intrinsic gas makes checked totals reject saturation in the shared frame sums.
         let execution = sum(intrinsic, tx.total_frame_execution_gas_limit())?.max(floor);
         let state = tx.total_frame_state_gas_limit();
@@ -253,9 +245,9 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         tx.fees.max_priority_fee_per_gas.saturating_mul(max_gas).min(budget_left);
     let max_cost = required_max_fee + max_priority_fee;
     let gas_price = (max_cost - blob_charge) / max_gas;
-    let signature_hash = tx.signature_hash();
+    let signature_hash = tx.signing_hash_40();
     let verified_native_proofs =
-        if precheck_native_proofs { verify_native_proofs(host, tx, signature_hash)? } else { 0 };
+        if precheck_native_proofs { verify_native_proofs(host, tx, &signature_hash)? } else { 0 };
     if host.feature(EvmFeatures::NONCE_CHECK) {
         let expected = host.state.account(&tx.sender)?.nonce();
         if expected != tx.nonce {
@@ -625,12 +617,17 @@ fn skipped<T: EvmTypes>(
     rt.state_gas_used.push(0);
 }
 
-fn resolved_proof_input(data: &[u8], message: B256, signature_hash: B256) -> Cow<'_, [u8]> {
-    if !message.is_zero() {
+fn resolved_proof_input<'a>(
+    data: &'a [u8],
+    claim: ProofClaim<'a>,
+    signature_hash: &[u8; 40],
+) -> Cow<'a, [u8]> {
+    if !claim.uses_signing_hash() {
         return Cow::Borrowed(data);
     }
     let mut input = data.to_vec();
-    input[32..64].copy_from_slice(signature_hash.as_slice());
+    let end = claim.encoded.len();
+    input[end - claim.msg.len()..end].copy_from_slice(&signature_hash[..claim.msg.len()]);
     Cow::Owned(input)
 }
 
@@ -639,7 +636,7 @@ fn resolved_proof_input(data: &[u8], message: B256, signature_hash: B256) -> Cow
 fn verify_native_proofs<T: EvmTypes>(
     host: &Evm<'_, T>,
     tx: &TxEip8141,
-    hash: B256,
+    hash: &[u8; 40],
 ) -> HandlerResult<u64> {
     const _: () = assert!(MAX_FRAMES <= 64);
     if tx.frames.first().is_none_or(|frame| frame.mode != FrameMode::Proof) {
@@ -663,7 +660,7 @@ fn verify_native_proofs<T: EvmTypes>(
         if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
             continue;
         }
-        let input = resolved_proof_input(&frame.data, claim.msg, hash);
+        let input = resolved_proof_input(&frame.data, claim, hash);
         frame_verifiers::verify(target, &input, &mut gas)
             .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
         verified |= 1u64 << index;
@@ -709,8 +706,8 @@ fn execute_frame<T: EvmTypes>(
             } else {
                 let input = resolved_proof_input(
                     &frame.data,
-                    claim.msg,
-                    host.frame_tx.as_ref().unwrap().signature_hash,
+                    claim,
+                    &host.frame_tx.as_ref().unwrap().signature_hash,
                 );
                 frame_verifiers::verify(target, &input, &mut gas)
                     .map_err(|_| InstrStop::PrecompileError)?;
@@ -758,17 +755,21 @@ fn execute_frame<T: EvmTypes>(
             && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
             && let Some(delegate) = code.eip7702_address()
         {
-            gas.spend(warm)?;
-            let load = host.load_account(&delegate, true, gas.remaining() < cold)?;
-            if load.is_cold {
-                gas.spend(cold)?;
-            }
-            code = if host.delegation_resolves_to_empty_code(&delegate) {
-                Bytecode::default()
+            if delegate == DEFAULT_ACCOUNT {
+                code = Bytecode::default();
             } else {
-                load.code
-            };
-            code_address = delegate;
+                gas.spend(warm)?;
+                let load = host.load_account(&delegate, true, gas.remaining() < cold)?;
+                if load.is_cold {
+                    gas.spend(cold)?;
+                }
+                code = if host.delegation_resolves_to_empty_code(&delegate) {
+                    Bytecode::default()
+                } else {
+                    load.code
+                };
+                code_address = delegate;
+            }
         }
         let mut message = MessageExt {
             kind: if matches!(frame.mode, FrameMode::Verify | FrameMode::Proof) {
@@ -788,8 +789,8 @@ fn execute_frame<T: EvmTypes>(
                 let claim = frame.proof().ok_or(InstrStop::OpcodeNotFound)?;
                 match resolved_proof_input(
                     &frame.data,
-                    claim.msg,
-                    host.frame_tx.as_ref().unwrap().signature_hash,
+                    claim,
+                    &host.frame_tx.as_ref().unwrap().signature_hash,
                 ) {
                     Cow::Borrowed(_) => frame.data.clone().into(),
                     Cow::Owned(input) => Bytes::from(input).into(),
