@@ -763,7 +763,7 @@ fn execute_frame<T: EvmTypes>(
             if load.is_cold {
                 gas.spend(cold)?;
             }
-            code = if alloy_eips::eip8141::is_protocol_verifier(delegate) {
+            code = if host.delegation_resolves_to_empty_code(&delegate) {
                 Bytecode::default()
             } else {
                 load.code

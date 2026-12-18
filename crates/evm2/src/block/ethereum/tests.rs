@@ -50,9 +50,12 @@ fn database() -> InMemoryDB {
         let code = Bytecode::new_legacy(code.clone());
         database.insert_account_info(&address, AccountInfo::default().with_code(code));
     }
-    for address in
-        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
-    {
+    for address in [
+        BUILDER_DEPOSIT_REQUEST_ADDRESS,
+        BUILDER_EXIT_REQUEST_ADDRESS,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS,
+        BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+    ] {
         database.insert_account_info(
             &address,
             AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0x00]))),
@@ -293,6 +296,31 @@ fn request_contract_without_code_produces_no_requests() {
     executor.apply_pre_execution_changes().unwrap();
     let output = executor.finish().unwrap();
     assert!(output.result.requests.is_empty());
+}
+
+#[test]
+fn amsterdam_requires_builder_request_contracts() {
+    let contracts = [BUILDER_DEPOSIT_REQUEST_ADDRESS, BUILDER_EXIT_REQUEST_ADDRESS];
+    for missing in [Some(contracts[0]), Some(contracts[1]), None] {
+        let mut database = database();
+        for address in contracts {
+            if Some(address) == missing {
+                database.insert_account_info(&address, AccountInfo::default());
+            }
+        }
+        let evm = evm_with(SpecId::AMSTERDAM, 30_000_000, database);
+        let mut executor =
+            EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
+        executor.apply_pre_execution_changes().unwrap();
+        let output = executor.finish();
+        if let Some(expected) = missing {
+            assert!(matches!(output, Err(BlockExecutionError::Validation(
+                BlockValidationError::SystemContractEmpty { address }
+            )) if address == expected));
+        } else {
+            assert!(output.unwrap().result.requests.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -544,9 +572,12 @@ fn pq_registration_checks_overlay_code_and_omits_empty_requests() {
     let mut executor =
         EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder);
     // Simulate contracts deployed by an earlier accepted transaction, absent in the backing DB.
-    for address in
-        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
-    {
+    for address in [
+        BUILDER_DEPOSIT_REQUEST_ADDRESS,
+        BUILDER_EXIT_REQUEST_ADDRESS,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS,
+        BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+    ] {
         executor.evm.overlay_db_mut().insert_account_info(
             &address,
             AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[op::STOP]))),

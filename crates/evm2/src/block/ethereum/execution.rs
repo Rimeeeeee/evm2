@@ -413,6 +413,13 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
         SystemTx::new(CONSOLIDATION_REQUEST_ADDRESS, Bytes::new()),
     ];
     if spec_id.enables(SpecId::AMSTERDAM) {
+        // EIP-8282 requires both contracts even when the block produces no builder requests.
+        for address in [BUILDER_DEPOSIT_REQUEST_ADDRESS, BUILDER_EXIT_REQUEST_ADDRESS] {
+            let account = evm.read_account_info(&address).map_err(map_database_error)?;
+            if account.is_none_or(|info| info.is_empty_code_hash()) {
+                return Err(BlockValidationError::SystemContractEmpty { address }.into());
+            }
+        }
         calls.push(SystemTx::new(BUILDER_DEPOSIT_REQUEST_ADDRESS, Bytes::new()));
         calls.push(SystemTx::new(BUILDER_EXIT_REQUEST_ADDRESS, Bytes::new()));
     }

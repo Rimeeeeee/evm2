@@ -764,7 +764,7 @@ mod frames {
     use super::*;
     use crate::utils::frames::*;
     use alloy_consensus::transaction::Recovered;
-    use alloy_eips::eip8141::{ENTRY_POINT, FrameMode};
+    use alloy_eips::eip8141::FrameMode;
     use alloy_primitives::Bytes;
     use evm2::{
         env::BlockEnvExt,

@@ -1,8 +1,9 @@
 //! Parity tests
 
 use crate::utils::{
-    AccountInfo, Bytecode, Context, DatabaseCommit, ExecutionResult, Output, SpecId, TransactTo,
-    TxEnv, deploy_contract, inspect_deploy_contract, op, print_traces,
+    AccountInfo, Bytecode, Context, DatabaseCommit, ExecutionResult, InspectorSlot, Output,
+    ResultAndState, SpecId, TestEvmWithInspector, TransactTo, TxEnv, deploy_contract,
+    inspect_deploy_contract, op, print_traces,
 };
 use alloy_primitives::{Address, B256, U256, address, b256, bytes, hex, map::HashSet};
 use alloy_rpc_types_eth::TransactionInfo;
@@ -487,6 +488,20 @@ fn inspect_funded_code(
     balance: u64,
     gas_limit: u64,
 ) -> TracingInspector {
+    let inspector = TracingInspector::new(config);
+    run_funded_code(code, child, spec, inspector, balance, gas_limit).0.into_inspector()
+}
+
+/// Runs `code` at `0x42` with `balance` and a transaction gas limit of `gas_limit` under
+/// `inspector`, with `child` at `0x43`, and returns the EVM and the result.
+fn run_funded_code<I: InspectorSlot>(
+    code: &[u8],
+    child: &[u8],
+    spec: SpecId,
+    inspector: I,
+    balance: u64,
+    gas_limit: u64,
+) -> (TestEvmWithInspector<I>, ResultAndState) {
     let target = Address::with_last_byte(0x42);
     let child_address = Address::with_last_byte(0x43);
     let mut db = InMemoryDB::default();
@@ -501,10 +516,11 @@ fn inspect_funded_code(
     let mut evm = Context::mainnet()
         .modify_cfg_chained(|cfg| cfg.spec = spec)
         .with_db(db)
-        .build_mainnet_with_inspector(TracingInspector::new(config));
-    evm.inspect_tx(TxEnv { gas_limit, kind: TransactTo::Call(target), ..Default::default() })
+        .build_mainnet_with_inspector(inspector);
+    let res = evm
+        .inspect_tx(TxEnv { gas_limit, kind: TransactTo::Call(target), ..Default::default() })
         .unwrap();
-    evm.into_inspector()
+    (evm, res)
 }
 
 #[test]
@@ -1028,79 +1044,76 @@ fn reverted_create_reports_gas_and_revert_data() {
     }
 }
 
+/// The call depth limit nests 1025 frames, which needs about 2.1 MiB of stack with the match
+/// backend, more than the default test thread has.
 #[test]
 fn failed_frames_use_parity_labels() {
-    // Recording 1024 recursive EVM calls requires more than the default native test stack.
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
-            for (code, child, spec, labels) in [
-                (
-                    &hex!("5f5f5f5ff5505f5f5f5ff500")[..],
-                    &[][..],
-                    SpecId::PRAGUE,
-                    ["Contract address collision", "contract address collision"],
-                ),
-                (
-                    &hex!("5f5f5f5f604361fffffa00")[..],
-                    &hex!("602a5f5500")[..],
-                    SpecId::PRAGUE,
-                    ["Mutable Call In Static Context", "write protection"],
-                ),
-                (
-                    &hex!("5f5f5f5f604361fffffa00")[..],
-                    &hex!("5f5f5f5f6001604461fffff1")[..],
-                    SpecId::PRAGUE,
-                    ["Mutable Call In Static Context", "write protection"],
-                ),
-                (
-                    &hex!("60015f5f3e00")[..],
-                    &[][..],
-                    SpecId::PRAGUE,
-                    ["Out of bounds", "return data out of bounds"],
-                ),
-                (&hex!("01")[..], &[][..], SpecId::PRAGUE, ["Stack underflow", "stack underflow"]),
-                (
-                    &hex!("5f5f5f5e")[..],
-                    &[][..],
-                    SpecId::SHANGHAI,
-                    ["Bad instruction", "invalid opcode"],
-                ),
-                (
-                    &hex!("646160015ff35f526005601b5ff000")[..],
-                    &[][..],
-                    SpecId::PRAGUE,
-                    ["Out of gas", "max code size exceeded"],
-                ),
-                (
-                    &hex!("6760ef5f5360015ff35f52600860185ff000")[..],
-                    &[][..],
-                    SpecId::PRAGUE,
-                    ["Invalid code", "invalid code: must not begin with 0xef"],
-                ),
-                (
-                    &hex!("61c0015f5ff000")[..],
-                    &[][..],
-                    SpecId::PRAGUE,
-                    ["Out of gas", "max initcode size exceeded"],
-                ),
-                (
-                    &hex!("600060006000600060003060645a03f100")[..],
-                    &[][..],
-                    SpecId::HOMESTEAD,
-                    ["Max call depth exceeded", "max call depth exceeded"],
-                ),
-            ] {
-                let inspector =
-                    inspect_code(code, child, spec, TracingInspectorConfig::default_parity());
-                let (parity, geth) = frame_errors(&inspector);
-                assert_eq!(parity, [labels[0]], "{code:x?}");
-                assert_eq!(geth, [labels[1]], "{code:x?}");
-            }
-        })
+        .spawn(failed_frames_use_parity_labels_on_big_stack)
         .unwrap()
         .join()
-        .unwrap();
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn failed_frames_use_parity_labels_on_big_stack() {
+    for (code, child, spec, labels) in [
+        (
+            &hex!("5f5f5f5ff5505f5f5f5ff500")[..],
+            &[][..],
+            SpecId::PRAGUE,
+            ["Contract address collision", "contract address collision"],
+        ),
+        (
+            &hex!("5f5f5f5f604361fffffa00")[..],
+            &hex!("602a5f5500")[..],
+            SpecId::PRAGUE,
+            ["Mutable Call In Static Context", "write protection"],
+        ),
+        (
+            &hex!("5f5f5f5f604361fffffa00")[..],
+            &hex!("5f5f5f5f6001604461fffff1")[..],
+            SpecId::PRAGUE,
+            ["Mutable Call In Static Context", "write protection"],
+        ),
+        (
+            &hex!("60015f5f3e00")[..],
+            &[][..],
+            SpecId::PRAGUE,
+            ["Out of bounds", "return data out of bounds"],
+        ),
+        (&hex!("01")[..], &[][..], SpecId::PRAGUE, ["Stack underflow", "stack underflow"]),
+        (&hex!("5f5f5f5e")[..], &[][..], SpecId::SHANGHAI, ["Bad instruction", "invalid opcode"]),
+        (
+            &hex!("646160015ff35f526005601b5ff000")[..],
+            &[][..],
+            SpecId::PRAGUE,
+            ["Out of gas", "max code size exceeded"],
+        ),
+        (
+            &hex!("6760ef5f5360015ff35f52600860185ff000")[..],
+            &[][..],
+            SpecId::PRAGUE,
+            ["Invalid code", "invalid code: must not begin with 0xef"],
+        ),
+        (
+            &hex!("61c0015f5ff000")[..],
+            &[][..],
+            SpecId::PRAGUE,
+            ["Out of gas", "max initcode size exceeded"],
+        ),
+        (
+            &hex!("600060006000600060003060645a03f100")[..],
+            &[][..],
+            SpecId::HOMESTEAD,
+            ["Max call depth exceeded", "max call depth exceeded"],
+        ),
+    ] {
+        let inspector = inspect_code(code, child, spec, TracingInspectorConfig::default_parity());
+        let (parity, geth) = frame_errors(&inspector);
+        assert_eq!(parity, [labels[0]], "{code:x?}");
+        assert_eq!(geth, [labels[1]], "{code:x?}");
+    }
 }
 
 #[test]

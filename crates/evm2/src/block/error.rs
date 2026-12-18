@@ -108,6 +108,12 @@ pub enum BlockValidationError {
         /// The error message.
         message: String,
     },
+    /// An EIP-8282 builder request contract has no code after activation.
+    #[error("system contract {address} has no code")]
+    SystemContractEmpty {
+        /// The builder request contract address.
+        address: Address,
+    },
     /// Error when decoding deposit requests from receipts.
     #[error("failed to decode deposit requests from receipts: {_0}")]
     DepositRequestDecode(String),
