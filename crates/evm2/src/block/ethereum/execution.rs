@@ -413,13 +413,6 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
         SystemTx::new(CONSOLIDATION_REQUEST_ADDRESS, Bytes::new()),
     ];
     if spec_id.enables(SpecId::AMSTERDAM) {
-        // EIP-8282 requires both contracts even when the block produces no builder requests.
-        for address in [BUILDER_DEPOSIT_REQUEST_ADDRESS, BUILDER_EXIT_REQUEST_ADDRESS] {
-            let account = evm.read_account_info(&address).map_err(map_database_error)?;
-            if account.is_none_or(|info| info.is_empty_code_hash()) {
-                return Err(BlockValidationError::SystemContractEmpty { address }.into());
-            }
-        }
         calls.push(SystemTx::new(BUILDER_DEPOSIT_REQUEST_ADDRESS, Bytes::new()));
         calls.push(SystemTx::new(BUILDER_EXIT_REQUEST_ADDRESS, Bytes::new()));
     }
@@ -427,17 +420,6 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
         for address in
             [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
         {
-            // Read the accepted overlay so deployments earlier in this block are visible.
-            // The system call itself records the account access in the BAL.
-            if evm
-                .read_account_info(&address)
-                .map_err(map_database_error)?
-                .is_none_or(|account| account.is_empty_code_hash())
-            {
-                return Err(
-                    BlockValidationError::MissingPqRegistrationContractCode { address }.into()
-                );
-            }
             calls.push(SystemTx::new(address, Bytes::new()));
         }
     }
@@ -466,6 +448,26 @@ fn execute_system_calls<T: EvmTypes>(
     calls
         .iter()
         .map(|call| {
+            let address = call.system_contract_address;
+            let missing_code = match address {
+                BUILDER_DEPOSIT_REQUEST_ADDRESS | BUILDER_EXIT_REQUEST_ADDRESS => {
+                    Some(BlockValidationError::SystemContractEmpty { address })
+                }
+                VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS
+                | BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS => {
+                    Some(BlockValidationError::MissingPqRegistrationContractCode { address })
+                }
+                _ => None,
+            };
+            // Check the accepted overlay after all preceding system calls have executed.
+            if let Some(error) = missing_code
+                && evm
+                    .read_account_info(&address)
+                    .map_err(map_database_error)?
+                    .is_none_or(|account| account.is_empty_code_hash())
+            {
+                return Err(error.into());
+            }
             let executed = evm.system_call(call.clone()).map_err(map_handler_error)?;
             validate_system_call::<T>(call.system_contract_address, executed.result())?;
             let outcome = executed.detach();

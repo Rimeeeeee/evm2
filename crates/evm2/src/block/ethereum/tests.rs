@@ -299,7 +299,7 @@ fn request_contract_without_code_produces_no_requests() {
 }
 
 #[test]
-fn amsterdam_requires_builder_request_contracts() {
+fn required_request_contracts_are_checked_in_call_order() {
     let contracts = [BUILDER_DEPOSIT_REQUEST_ADDRESS, BUILDER_EXIT_REQUEST_ADDRESS];
     for missing in [Some(contracts[0]), Some(contracts[1]), None] {
         let mut database = database();
@@ -320,6 +320,38 @@ fn amsterdam_requires_builder_request_contracts() {
         } else {
             assert!(output.unwrap().result.requests.is_empty());
         }
+    }
+    for (spec, missing) in [
+        (SpecId::AMSTERDAM, contracts),
+        (
+            SpecId::BOGOTA,
+            [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS],
+        ),
+    ] {
+        let mut database = database();
+        for address in missing {
+            database.insert_account_info(&address, AccountInfo::default());
+        }
+        database.insert_account_info(
+            &WITHDRAWAL_REQUEST_ADDRESS,
+            AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[
+                op::PUSH0,
+                op::PUSH0,
+                op::REVERT,
+            ]))),
+        );
+        let executor = EthBlockExecutor::new(
+            evm_with(spec, 30_000_000, database),
+            ctx(),
+            EthBlockRules::default(),
+            EthReceiptBuilder,
+        );
+        assert!(matches!(
+            executor.finish(),
+            Err(BlockExecutionError::Validation(
+                BlockValidationError::WithdrawalRequestsContractCall { message }
+            )) if message == "Revert"
+        ));
     }
 }
 
