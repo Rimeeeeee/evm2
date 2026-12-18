@@ -39,7 +39,8 @@ pub fn run<T: EvmTypesHost>(
 ) -> PrecompileResult {
     const ECRECOVER_BASE: u64 = 3_000;
 
-    gas.spend(ECRECOVER_BASE)?;
+    let restrict_recovery = evm.feature(EvmFeatures::EIP8151);
+    gas.spend(if restrict_recovery { 2_800 } else { ECRECOVER_BASE })?;
 
     let input = right_pad::<128>(evm.message_input(message));
 
@@ -55,7 +56,7 @@ pub fn run<T: EvmTypesHost>(
     let Ok(recovered) = crate::precompiles::crypto().secp256k1_ecrecover(sig, recid, msg) else {
         return Ok(PrecompileOutput::new(Bytes::new()));
     };
-    if evm.feature(EvmFeatures::EIP8151) {
+    if restrict_recovery {
         let digest = B256::from_slice(msg);
         let input = *input;
         let address = Address::from_word(recovered.into());
@@ -345,7 +346,7 @@ mod eip8151_tests {
                     vec![]
                 };
                 assert_eq!(output.bytes(), expected, "{spec:?}, {code:?}");
-                assert_eq!(gas.spent(), if activated { 6_100 } else { 3_000 });
+                assert_eq!(gas.spent(), if activated { 5_900 } else { 3_000 });
                 assert_eq!(evm.state().is_account_warm(&address), activated);
                 evm.state_mut().commit_transaction();
                 let accounts = &evm.state().bal_builder().unwrap().accounts;
@@ -365,9 +366,10 @@ mod eip8151_tests {
         for spec in [SpecId::AMSTERDAM, SpecId::BOGOTA] {
             for input in [invalid_v, invalid_signature] {
                 let mut evm = recovery_evm(spec, address, None);
-                let mut gas = GasTracker::new(3_000);
+                let base = if spec == SpecId::BOGOTA { 2_800 } else { 3_000 };
+                let mut gas = GasTracker::new(base);
                 assert!(recover(&mut evm, &input, &mut gas).unwrap().bytes().is_empty());
-                assert_eq!(gas.spent(), 3_000);
+                assert_eq!(gas.spent(), base);
                 assert!(evm.state().bal_builder().unwrap().accounts.is_empty());
                 assert!(!evm.state().is_account_warm(&address));
             }
@@ -378,8 +380,8 @@ mod eip8151_tests {
     fn recovery_gas_is_paid_before_accessing_state() {
         let (address, input) = signed_input();
         for warm in [false, true] {
-            let required = if warm { 3_200 } else { 6_100 };
-            for limit in [2_999, 3_000, 3_199, 3_200, 6_099, 6_100] {
+            let required = if warm { 3_000 } else { 5_900 };
+            for limit in [2_799, 2_800, 2_999, 3_000, 5_899, 5_900] {
                 let mut evm = recovery_evm(SpecId::BOGOTA, address, None);
                 if warm {
                     evm.state_mut().prewarm(&address);
@@ -405,7 +407,7 @@ mod eip8151_tests {
         for code in [Bytecode::default(), Bytecode::new_legacy(Bytes::from_static(&[0]))] {
             let mut evm = recovery_evm(SpecId::BOGOTA, address, Some(code.clone()));
             let checkpoint = evm.state().checkpoint();
-            for expected_gas in [6_100, 3_200] {
+            for expected_gas in [5_900, 3_000] {
                 let mut gas = GasTracker::new(expected_gas);
                 let output = recover(&mut evm, &input, &mut gas).unwrap();
                 assert_eq!(output.bytes().is_empty(), !code.is_empty());
@@ -432,7 +434,7 @@ mod eip8151_tests {
             &source,
             AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0]))),
         );
-        let mut gas = GasTracker::new(6_100);
+        let mut gas = GasTracker::new(5_900);
         assert_eq!(
             recover(&mut evm, &input, &mut gas).unwrap().bytes(),
             address.into_word().as_slice()
@@ -440,11 +442,11 @@ mod eip8151_tests {
         let checkpoint = evm.state().checkpoint();
         assert!(evm.set_self_delegate(&address, &source).unwrap());
         evm.state_mut().commit_pending_codes().unwrap();
-        let mut gas = GasTracker::new(3_200);
+        let mut gas = GasTracker::new(3_000);
         assert!(recover(&mut evm, &input, &mut gas).unwrap().bytes().is_empty());
         let features = evm.version().features;
         evm.state_mut().rollback(checkpoint, features);
-        let mut gas = GasTracker::new(3_200);
+        let mut gas = GasTracker::new(3_000);
         assert_eq!(
             recover(&mut evm, &input, &mut gas).unwrap().bytes(),
             address.into_word().as_slice()
@@ -465,17 +467,17 @@ mod eip8151_tests {
     fn signer_reads_are_reported_only_after_payment_and_survive_rollback() {
         let (address, input) = signed_input();
         for has_code in [false, true] {
-            for budget in [6_099, 6_100] {
+            for budget in [5_899, 5_900] {
                 let code = has_code.then(|| Bytecode::new_legacy(Bytes::from_static(&[0])));
                 let mut evm = recovery_evm(SpecId::BOGOTA, address, code);
                 evm.set_inspector(RecoveryObserver::default());
                 let checkpoint = evm.state().checkpoint();
                 let result = recover(&mut evm, &input, &mut GasTracker::new(budget));
-                assert_eq!(result.is_ok(), budget == 6_100);
+                assert_eq!(result.is_ok(), budget == 5_900);
                 let features = evm.version().features;
                 evm.state_mut().rollback(checkpoint, features);
                 let observer = evm.clear_inspector_as::<RecoveryObserver>().unwrap();
-                let expected = if budget == 6_100 {
+                let expected = if budget == 5_900 {
                     alloc::vec![(address, B256::from_slice(&input[..32]), !has_code)]
                 } else {
                     alloc::vec![]
@@ -504,20 +506,20 @@ mod eip8151_tests {
             evm.set_inspector(RecoveryObserver::default());
             evm.state_mut().tstore(&Address::ZERO, &slot, &U256::ONE);
             assert!(
-                recover(&mut evm, &input, &mut GasTracker::new(6_100)).unwrap().bytes().is_empty()
+                recover(&mut evm, &input, &mut GasTracker::new(5_900)).unwrap().bytes().is_empty()
             );
 
             let checkpoint = evm.state().checkpoint();
             evm.state_mut().tstore(&address, &slot, &U256::ONE);
-            assert!(recover(&mut evm, &input, &mut GasTracker::new(3_199)).unwrap_err().is_oog());
-            let mut gas = GasTracker::new(3_200);
+            assert!(recover(&mut evm, &input, &mut GasTracker::new(2_999)).unwrap_err().is_oog());
+            let mut gas = GasTracker::new(3_000);
             assert_eq!(
                 recover(&mut evm, &input, &mut gas).unwrap().bytes(),
                 address.into_word().as_slice()
             );
-            assert_eq!(gas.spent(), 3_200);
+            assert_eq!(gas.spent(), 3_000);
             assert!(
-                recover(&mut evm, &alternate, &mut GasTracker::new(3_200))
+                recover(&mut evm, &alternate, &mut GasTracker::new(3_000))
                     .unwrap()
                     .bytes()
                     .is_empty()
@@ -525,13 +527,13 @@ mod eip8151_tests {
             let features = evm.version().features;
             evm.state_mut().rollback(checkpoint, features);
             assert!(
-                recover(&mut evm, &input, &mut GasTracker::new(3_200)).unwrap().bytes().is_empty()
+                recover(&mut evm, &input, &mut GasTracker::new(3_000)).unwrap().bytes().is_empty()
             );
 
             evm.state_mut().tstore(&address, &slot, &U256::ONE);
             evm.state_mut().clear_transient_storage();
             assert!(
-                recover(&mut evm, &input, &mut GasTracker::new(3_200)).unwrap().bytes().is_empty()
+                recover(&mut evm, &input, &mut GasTracker::new(3_000)).unwrap().bytes().is_empty()
             );
             let observer = evm.clear_inspector_as::<RecoveryObserver>().unwrap();
             assert_eq!(observer.reads, vec![(address, B256::from_slice(&input[..32]), false); 5]);

@@ -1101,13 +1101,13 @@ fn gas_reservations_accept_the_u64_boundary_and_reject_one_more() {
     let mut version = Version::new(SpecId::BOGOTA);
     version.gas_params.set(GasId::TxTokenCost, 0);
     version.gas_params.set(GasId::TxFloorCostPerToken, 0);
-    for execution in [0, 7, u64::MAX - 12_475] {
+    for execution in [0, 7, u64::MAX - 9_475] {
         let mut tx = payload(vec![frame(FrameMode::Verify, SENDER)]);
         tx.frames[0].limits.execution = execution;
-        tx.frames[0].limits.state = u64::MAX - 12_475 - execution;
+        tx.frames[0].limits.state = u64::MAX - 9_475 - execution;
         let gas = FrameGas::calculate(&tx, &version).unwrap();
-        assert_eq!(gas.intrinsic, 12_475);
-        assert_eq!(gas.execution, 12_475 + execution);
+        assert_eq!(gas.intrinsic, 9_475);
+        assert_eq!(gas.execution, 9_475 + execution);
         assert_eq!(gas.maximum, u64::MAX);
         for state in [false, true] {
             let mut overflow = tx.clone();
@@ -1158,8 +1158,8 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     // Standard calldata uses byte weights; the floor prices all 33 encoded frame bytes.
-    assert_eq!(gas.intrinsic, 12_523);
-    assert_eq!(gas.floor, 12_000 + 33 * 5 * 11);
+    assert_eq!(gas.intrinsic, 9_523);
+    assert_eq!(gas.floor, 9_000 + 33 * 5 * 11);
     assert_eq!(gas.maximum, gas.floor);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;
@@ -1172,7 +1172,7 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
         );
         overflow.gas_params.set(GasId::TxTokenCost, 0);
         overflow.gas_params.set(GasId::TxFloorCostPerToken, 0);
-        assert_eq!(FrameGas::calculate(&tx, &overflow).unwrap().maximum, 12_475);
+        assert_eq!(FrameGas::calculate(&tx, &overflow).unwrap().maximum, 9_475);
     }
 }
 

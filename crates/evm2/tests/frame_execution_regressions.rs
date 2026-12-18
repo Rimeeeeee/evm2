@@ -452,13 +452,13 @@ fn assert_native_case(case: &Case, result: &Outcome) {
     for byte in bytes {
         tokens += if *byte == 0 { 1 } else { 4 };
     }
-    let base = 12_000
+    let base = 9_000
         + 475 * case.tx.frames.len() as u64
         + 6_000 * u64::from(!case.tx.frames.iter().all(|frame| frame.value.is_zero()));
     let intrinsic = base + 4 * tokens;
     let encoded_bytes =
         case.tx.frames.iter().map(|frame| alloy_rlp::encode(frame).len() as u64).sum::<u64>();
-    let floor = 12_000 + 64 * encoded_bytes;
+    let floor = 9_000 + 64 * encoded_bytes;
     let expected_state = state.iter().sum::<u64>();
     let expected_execution = intrinsic + executions.iter().sum::<u64>();
     let expected_spent = expected_execution + expected_state;
