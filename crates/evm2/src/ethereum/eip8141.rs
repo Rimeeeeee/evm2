@@ -660,9 +660,13 @@ fn verify_native_proofs<T: EvmTypes>(
         if host.feature(EvmFeatures::FRAME_PROOF_PLACEHOLDERS) && claim.proof.is_empty() {
             continue;
         }
-        let input = resolved_proof_input(&frame.data, claim, hash);
-        frame_verifiers::verify(target, &input, &mut gas)
-            .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
+        frame_verifiers::verify(
+            target,
+            &frame.data,
+            claim.uses_signing_hash().then_some(hash),
+            &mut gas,
+        )
+        .map_err(|_| invalid(FrameTransactionError::ProofFrameFailed))?;
         verified |= 1u64 << index;
     }
     Ok(verified)
@@ -704,12 +708,10 @@ fn execute_frame<T: EvmTypes>(
                 };
                 gas.spend(cost)?;
             } else {
-                let input = resolved_proof_input(
-                    &frame.data,
-                    claim,
-                    &host.frame_tx.as_ref().unwrap().signature_hash,
-                );
-                frame_verifiers::verify(target, &input, &mut gas)
+                let hash = claim
+                    .uses_signing_hash()
+                    .then(|| &host.frame_tx.as_ref().unwrap().signature_hash);
+                frame_verifiers::verify(target, &frame.data, hash, &mut gas)
                     .map_err(|_| InstrStop::PrecompileError)?;
             }
             return Ok(MessageResultExt {

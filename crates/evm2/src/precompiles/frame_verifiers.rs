@@ -37,6 +37,14 @@ fn outcome(valid: bool, gas: &mut GasTracker) -> PrecompileResult {
 
 /// Verifies a 32-byte address key, a 32-byte message, and a 65-byte signature.
 pub fn secp256k1(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
+    secp256k1_with_message(input, None, gas)
+}
+
+fn secp256k1_with_message(
+    input: &[u8],
+    message: Option<&[u8; 32]>,
+    gas: &mut GasTracker,
+) -> PrecompileResult {
     charge(gas, SECP256K1_GAS)?;
     let valid = if let Ok(input) = <&[u8; 131]>::try_from(input)
         && input.starts_with(&[32, 32])
@@ -52,7 +60,7 @@ pub fn secp256k1(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
                 .secp256k1_ecrecover(
                     arrayref::array_ref![input, 67, 64],
                     input[66],
-                    arrayref::array_ref![input, 34, 32],
+                    message.unwrap_or(arrayref::array_ref![input, 34, 32]),
                 )
                 .is_ok_and(|key| key.as_slice() == &input[2..34])
     } else {
@@ -63,6 +71,14 @@ pub fn secp256k1(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
 
 /// Verifies a 40-byte leanSPHINCS key and message with a 6,772-byte signature.
 pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
+    leansphincs_with_message(input, None, gas)
+}
+
+fn leansphincs_with_message(
+    input: &[u8],
+    message: Option<&[u8; 40]>,
+    gas: &mut GasTracker,
+) -> PrecompileResult {
     charge(gas, LEANSPHINCS_GAS)?;
     const MESSAGE_START: usize = 2 + LEANSPHINCS_PUBLIC_KEY_LENGTH;
     const PROOF_START: usize = MESSAGE_START + lean_sphincs::MESSAGE_LEN;
@@ -71,7 +87,11 @@ pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
         && input.starts_with(&[40, 40])
     {
         let pk = arrayref::array_ref![input, 2, LEANSPHINCS_PUBLIC_KEY_LENGTH];
-        let message = arrayref::array_ref![input, MESSAGE_START, lean_sphincs::MESSAGE_LEN];
+        let message = message.unwrap_or(arrayref::array_ref![
+            input,
+            MESSAGE_START,
+            lean_sphincs::MESSAGE_LEN
+        ]);
         let signature = arrayref::array_ref![input, PROOF_START, LEANSPHINCS_SIGNATURE_LENGTH];
         lean_sphincs::verify(
             &lean_sphincs::LeanSphincsPublicKey::from_bytes(pk),
@@ -85,10 +105,21 @@ pub fn leansphincs(input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
 }
 
 /// Evaluates a reserved protocol verifier, without looking up account state.
-pub(crate) fn verify(address: Address, input: &[u8], gas: &mut GasTracker) -> PrecompileResult {
+pub(crate) fn verify(
+    address: Address,
+    input: &[u8],
+    signing_hash: Option<&[u8; 40]>,
+    gas: &mut GasTracker,
+) -> PrecompileResult {
     match address {
-        alloy_eips::eip8141::SECP256K1_VERIFIER => secp256k1(input, gas),
-        alloy_eips::eip8141::LEANSPHINCS_VERIFIER => leansphincs(input, gas),
+        alloy_eips::eip8141::SECP256K1_VERIFIER => secp256k1_with_message(
+            input,
+            signing_hash.map(|hash| arrayref::array_ref![hash, 0, 32]),
+            gas,
+        ),
+        alloy_eips::eip8141::LEANSPHINCS_VERIFIER => {
+            leansphincs_with_message(input, signing_hash, gas)
+        }
         _ => Err(PrecompileHalt::InvalidFrameProof.into()),
     }
 }

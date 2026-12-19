@@ -1284,30 +1284,16 @@ fn check_block_access_list(
     header: Option<&BlockHeader>,
     spec: SpecId,
 ) -> Result<(), TestErrorKind> {
-    let built = BlockAccessList::from(built);
-
-    // EIP-7928: the total number of items (addresses + unique storage keys) is bounded by the
-    // block gas limit (execution-specs `validate_block_access_list_gas_limit`).
+    let built = alloy_eip7928::bal::Bal::from(BlockAccessList::from(built));
     if let Some(header) = header {
-        let items: u64 = built
-            .iter()
-            .map(|account| {
-                1 + account.storage_changes.len() as u64 + account.storage_reads.len() as u64
-            })
-            .sum();
-        let system_items = if spec.enables(SpecId::BOGOTA) {
-            evm2::evm::PQ_REGISTRATION_BAL_SYSTEM_ITEMS
-        } else {
-            0
-        };
-        let max_items = header.gas_limit.saturating_to::<u64>() / alloy_eip7928::ITEM_COST as u64
-            + system_items;
-        if items > max_items {
-            return Err(TestErrorKind::UnexpectedFailure(format!(
-                "block access list exceeds gas limit: {items} items exceeds limit of {max_items}"
-            )));
-        }
+        built
+            .validate_gas_limit_for_fork(
+                header.gas_limit.saturating_to(),
+                spec.enables(SpecId::BOGOTA),
+            )
+            .map_err(|err| TestErrorKind::UnexpectedFailure(err.to_string()))?;
     }
+    let built = built.into_inner();
 
     // The header commits to the computed list by hash (execution-specs compares
     // `hash_block_access_list` against `header.block_access_list_hash`).

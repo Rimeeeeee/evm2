@@ -71,9 +71,6 @@ pub const BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
 pub const LEANXMSS_VERIFIER_ADDRESS: Address =
     address!("0x0435CdB9d078c10dD7bf49838f916C1A260c8483");
 
-/// EIP-8483 allowance for block access list items added by system operations.
-pub const PQ_REGISTRATION_BAL_SYSTEM_ITEMS: u64 = 12_000;
-
 /// System transaction input for [`Evm::system_call`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemTx {
