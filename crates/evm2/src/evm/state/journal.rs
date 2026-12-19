@@ -73,6 +73,15 @@ pub enum JournalEntry {
         /// Previous transient storage value.
         previous: Option<Word>,
     },
+    /// A signature vouch changed in the current transaction.
+    VouchChanged {
+        /// Account issuing the vouch.
+        address: Address,
+        /// Hash of the signature input.
+        key: Word,
+        /// Whether this vouch was enabled before the write.
+        previous: bool,
+    },
     /// Pending delegation changed, including a deferred write at a frame boundary.
     PendingCode {
         /// Account updating its delegation.

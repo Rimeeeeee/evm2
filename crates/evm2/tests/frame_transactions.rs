@@ -139,6 +139,74 @@ fn executable_prefix_discards_nonce_and_does_not_execute_body() {
 }
 
 #[test]
+fn native_default_account_requires_both_keys_for_rotation() {
+    use alloy_eips::eip8141::{
+        DEFAULT_ACCOUNT, DEFAULT_ACCOUNT_KEY_SLOT, SECP256K1_VERIFIER, SET_KEY_SELECTOR,
+    };
+
+    let signing_key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let public = signing_key.verifying_key().to_sec1_point(false);
+    let sender = Address::from_raw_public_key(&public.as_bytes()[1..]);
+    let mut evm = common::evm(common::database([(sender, &[][..]), (OTHER, &[0][..])]));
+    let old_key = [6; 44];
+    let new_key = [9; 32];
+    let params = &evm.version().gas_params;
+    let install_state_gas =
+        params.get(GasId::TxEip7702PerAuthState) + 3 * params.get(GasId::SstoreSetState);
+    let key_frame = |key: &[u8]| {
+        let mut action = frame(FrameMode::Sender, sender);
+        action.limits.state = install_state_gas;
+        action.data = [&SET_KEY_SELECTOR[..], OTHER.as_slice(), key].concat().into();
+        action
+    };
+    let prove = |key: &[u8]| {
+        let mut claim = frame(FrameMode::Proof, OTHER);
+        claim.limits.execution = 4_000;
+        claim.limits.state = 0;
+        claim.data = [&[key.len() as u8, 40][..], key, &[0; 40]].concat().into();
+        claim
+    };
+
+    let mut migrate = payload(vec![
+        common::proof(SECP256K1_VERIFIER, sender.into_word(), B256::ZERO, &[0; 65]),
+        prove(&old_key),
+        frame(FrameMode::Verify, sender),
+        key_frame(&old_key),
+    ]);
+    migrate.sender = sender;
+    let (signature, recovery) =
+        signing_key.sign_prehash_recoverable(migrate.signature_hash().as_slice());
+    let mut claim = migrate.frames[0].data.to_vec();
+    claim[66] = recovery.to_byte();
+    claim[67..].copy_from_slice(signature.to_bytes().as_slice());
+    migrate.frames[0].data = claim.into();
+    let result = evm.transact(&recovered(migrate)).unwrap().commit();
+    let receipts = result.frame.unwrap().receipts;
+    assert_eq!(receipts[3].status, FrameStatus::Success);
+    assert_eq!(receipts[3].gas_used.state, install_state_gas);
+    let code = evm.state_mut().account(&sender).unwrap().load_code().unwrap();
+    assert_eq!(code.eip7702_address(), Some(DEFAULT_ACCOUNT));
+    assert!(code.is_ecdsa_disabled());
+
+    let mut rotate =
+        payload(vec![prove(&old_key), frame(FrameMode::Verify, sender), key_frame(&new_key)]);
+    rotate.sender = sender;
+    rotate.nonce = 1;
+    let result = evm.transact(&recovered(rotate.clone())).unwrap().discard();
+    assert_eq!(result.frame.unwrap().receipts[2].status, FrameStatus::Failure);
+
+    rotate.frames.insert(1, prove(&new_key));
+    let result = evm.transact(&recovered(rotate)).unwrap().commit();
+    assert_eq!(result.frame.unwrap().receipts[3].status, FrameStatus::Success);
+    let key_word = stored(&mut evm, sender, DEFAULT_ACCOUNT_KEY_SLOT).to_be_bytes::<32>();
+    assert_eq!(&key_word[..20], OTHER.as_slice());
+    assert_eq!(key_word[20], 32);
+    assert_eq!(&key_word[21..], &[9; 11]);
+    let unused = stored(&mut evm, sender, DEFAULT_ACCOUNT_KEY_SLOT + U256::from(2));
+    assert_eq!(unused.to_be_bytes::<32>()[0], 6);
+}
+
+#[test]
 fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     let key = SigningKey::from_slice(&[7; 32]).unwrap();
     let public = key.verifying_key().to_sec1_point(false);
@@ -156,8 +224,8 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     tx.sender = sender;
     let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
     let mut data = tx.frames[0].data.to_vec();
-    data[64] = recovery.to_byte();
-    data[65..].copy_from_slice(signature.to_bytes().as_slice());
+    data[66] = recovery.to_byte();
+    data[67..].copy_from_slice(signature.to_bytes().as_slice());
     tx.frames[0].data = data.into();
     let mut evm = evm(&[], &[]);
     evm.overlay_db_mut().insert_account_info(
@@ -174,8 +242,8 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     );
     let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
     let mut data = tx.frames[0].data.to_vec();
-    data[64] = recovery.to_byte();
-    data[65..].copy_from_slice(signature.to_bytes().as_slice());
+    data[66] = recovery.to_byte();
+    data[67..].copy_from_slice(signature.to_bytes().as_slice());
     tx.frames[0].data = data.into();
     assert_eq!(
         evm.transact(&recovered(tx)).unwrap_err(),
@@ -256,8 +324,8 @@ fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
             let (signature, recovery) =
                 key.sign_prehash_recoverable(tx.signature_hash().as_slice());
             let mut proof = tx.frames[0].data.to_vec();
-            proof[64] = recovery.to_byte();
-            proof[65..].copy_from_slice(signature.to_bytes().as_slice());
+            proof[66] = recovery.to_byte();
+            proof[67..].copy_from_slice(signature.to_bytes().as_slice());
             tx.frames[0].data = proof.into();
             let wallet: &[u8] = if case == "rollback" { &[0x5f, 0x5f, 0xfd] } else { &[0x00] };
             let mut db =
@@ -1101,13 +1169,13 @@ fn gas_reservations_accept_the_u64_boundary_and_reject_one_more() {
     let mut version = Version::new(SpecId::BOGOTA);
     version.gas_params.set(GasId::TxTokenCost, 0);
     version.gas_params.set(GasId::TxFloorCostPerToken, 0);
-    for execution in [0, 7, u64::MAX - 12_475] {
+    for execution in [0, 7, u64::MAX - 9_475] {
         let mut tx = payload(vec![frame(FrameMode::Verify, SENDER)]);
         tx.frames[0].limits.execution = execution;
-        tx.frames[0].limits.state = u64::MAX - 12_475 - execution;
+        tx.frames[0].limits.state = u64::MAX - 9_475 - execution;
         let gas = FrameGas::calculate(&tx, &version).unwrap();
-        assert_eq!(gas.intrinsic, 12_475);
-        assert_eq!(gas.execution, 12_475 + execution);
+        assert_eq!(gas.intrinsic, 9_475);
+        assert_eq!(gas.execution, 9_475 + execution);
         assert_eq!(gas.maximum, u64::MAX);
         for state in [false, true] {
             let mut overflow = tx.clone();
@@ -1158,8 +1226,8 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     // Standard calldata uses byte weights; the floor prices all 33 encoded frame bytes.
-    assert_eq!(gas.intrinsic, 12_523);
-    assert_eq!(gas.floor, 12_000 + 33 * 5 * 11);
+    assert_eq!(gas.intrinsic, 9_523);
+    assert_eq!(gas.floor, 9_000 + 33 * 5 * 11);
     assert_eq!(gas.maximum, gas.floor);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;
@@ -1172,7 +1240,7 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
         );
         overflow.gas_params.set(GasId::TxTokenCost, 0);
         overflow.gas_params.set(GasId::TxFloorCostPerToken, 0);
-        assert_eq!(FrameGas::calculate(&tx, &overflow).unwrap().maximum, 12_475);
+        assert_eq!(FrameGas::calculate(&tx, &overflow).unwrap().maximum, 9_475);
     }
 }
 

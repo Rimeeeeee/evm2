@@ -996,6 +996,7 @@ evm_versions! {
         ],
         ops: [
             APPROVE: ZERO,
+            VOUCH: WARM_STORAGE_READ_COST,
             TXPARAM: BASE,
             FRAMEDATALOAD: VERYLOW,
             FRAMEDATACOPY: VERYLOW,
@@ -1084,6 +1085,7 @@ macro_rules! op_instr {
     (@path $ty:ident, JUMPDEST) => { instr::jumpdest<$ty> };
     (@path $ty:ident, TLOAD) => { instr::tload<$ty> };
     (@path $ty:ident, TSTORE) => { instr::tstore<$ty> };
+    (@path $ty:ident, VOUCH) => { instr::vouch<$ty> };
     (@path $ty:ident, MCOPY) => { instr::mcopy<$ty> };
     (@path $ty:ident, PUSH0) => { instr::push<$ty, 0> };
     (@path $ty:ident, PUSH1) => { instr::push<$ty, 1> };

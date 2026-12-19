@@ -152,8 +152,9 @@ mod system;
 pub use system::{
     BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_REQUEST_ADDRESS, BUILDER_EXIT_REQUEST_ADDRESS,
     BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, CONSOLIDATION_REQUEST_ADDRESS,
-    HISTORY_STORAGE_ADDRESS, SYSTEM_ADDRESS, SYSTEM_CALL_GAS_LIMIT, SYSTEM_MAX_SSTORES_PER_CALL,
-    SystemTx, VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, WITHDRAWAL_REQUEST_ADDRESS,
+    HISTORY_STORAGE_ADDRESS, LEANXMSS_VERIFIER_ADDRESS, SYSTEM_ADDRESS, SYSTEM_CALL_GAS_LIMIT,
+    SYSTEM_MAX_SSTORES_PER_CALL, SystemTx, VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS,
+    WITHDRAWAL_REQUEST_ADDRESS,
 };
 
 mod any;
@@ -2000,7 +2001,17 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         mut output: Bytes,
     ) -> Result<MessageResult<T>, ExecutionError> {
         let output = if stop.is_success() {
-            if let Err(stop) = self.validate_create_output(&mut gas, &mut output) {
+            let pending_code = self.state.pending_code(address);
+            let delegation = pending_code.is_some();
+            let validation = if delegation && !output.is_empty() {
+                Err(InstrStop::CreateContractWithPendingDelegation)
+            } else {
+                if let Some(pending_code) = pending_code {
+                    output = pending_code.code.original_bytes();
+                }
+                self.validate_create_output(&mut gas, &mut output, delegation)
+            };
+            if let Err(stop) = validation {
                 self.state.rollback(checkpoint, self.features);
                 return Ok(MessageResultExt {
                     stop,
@@ -2012,11 +2023,14 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
                 });
             }
 
-            if let Err(code) = self
-                .state
-                .account(address)
-                .map(|mut a| a.set_code_slow(Bytecode::new_legacy(output.clone())))
-            {
+            let deposit = if delegation {
+                self.state.commit_pending_code(address)
+            } else {
+                self.state
+                    .account(address)
+                    .map(|mut a| a.set_code_slow(Bytecode::new_legacy(output.clone())))
+            };
+            if let Err(code) = deposit {
                 self.state.rollback(checkpoint, self.features);
                 return Err(code.into());
             }
@@ -2037,12 +2051,19 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
         })
     }
 
-    fn validate_create_output(&self, gas: &mut Gas, output: &mut Bytes) -> Result<(), InstrStop> {
+    fn validate_create_output(
+        &self,
+        gas: &mut Gas,
+        output: &mut Bytes,
+        delegation: bool,
+    ) -> Result<(), InstrStop> {
         if self.feature(EvmFeatures::CODE_SIZE_CHECK) && output.len() > self.version().max_code_size
         {
             return Err(InstrStop::CreateContractSizeLimit);
         }
-        T::validate_deployed_code(self, output)?;
+        if !delegation {
+            T::validate_deployed_code(self, output)?;
+        }
 
         let code_deposit_gas = output
             .len()
@@ -2459,6 +2480,18 @@ impl<T: EvmTypesHost> Evm<'_, T> {
             Some(frame.message())
         })
     }
+
+    /// Returns the canonical signing hash of the active frame transaction.
+    pub fn frame_signature_hash(&self) -> Option<B256> {
+        self.frame_tx.as_ref().map(|runtime| B256::from_slice(&runtime.signature_hash[..32]))
+    }
+
+    /// Returns whether the executing context belongs to the given account's active initcode.
+    pub fn is_initializing_contract(&self, address: &Address) -> bool {
+        self.frames()
+            .take_while(|frame| &frame.destination == address)
+            .any(|frame| frame.kind.is_create())
+    }
 }
 
 impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
@@ -2597,6 +2630,11 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         self.state.tstore(address, key, value);
     }
 
+    fn vouch(&mut self, address: &Address, key: &Word, enabled: bool) -> Result<(), HostError> {
+        self.state.set_vouch(address, key, enabled);
+        Ok(())
+    }
+
     #[inline]
     fn log(&mut self, address: &Address, topics: Cow<'_, [B256]>, data: Cow<'_, [u8]>) {
         if self.logs_observed() {
@@ -2628,8 +2666,8 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         self.frame_tx.as_ref()?.param(index, param)
     }
 
-    fn frame_has_claim(&self, verifier: Word, key: Word, msg: Word) -> Option<Word> {
-        Some(self.frame_tx.as_ref()?.has_claim(verifier, key, msg))
+    fn frame_has_claim(&self, verifier: Word, claim: &[u8]) -> Option<Word> {
+        Some(self.frame_tx.as_ref()?.has_claim(verifier, claim))
     }
 
     fn approve_frame(
@@ -2657,16 +2695,18 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         if !self.feature(EvmFeatures::EIP7851) {
             return Err(InstrStop::OpcodeNotFound.into());
         }
-        if !self.state.account(authority)?.load_code()?.is_eip7702() {
+        let delegated = self.state.account(authority)?.load_code()?.is_eip7702();
+        if !delegated && !self.is_initializing_contract(authority) {
             return Err(InstrStop::SelfDelegateWithoutDelegation.into());
         }
         if delegate.is_zero() {
             return Err(InstrStop::SelfDelegateToZero.into());
         }
         let code = Bytecode::new_eip7851(*delegate);
-        Ok(self
+        let changed = self
             .state
-            .record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code })?)
+            .record_pending_code(*authority, state::PendingCode { hash: code.hash_slow(), code })?;
+        Ok(delegated && changed)
     }
 
     fn selfdestruct(
@@ -5520,6 +5560,39 @@ mod tests {
         evm.state.finalize_transaction_(Version::base(SpecId::HOMESTEAD));
         let pending = evm.state.take_pending_state();
         assert!(pending.accounts.get(&created).is_none_or(|entry| entry.present.is_none()));
+    }
+
+    #[test]
+    fn create_deposits_pending_self_delegation() {
+        let caller = Address::repeat_byte(0x11);
+        let created = Address::repeat_byte(0x22);
+        let mut database = InMemoryDB::default();
+        database.insert_account_info(&caller, AccountInfo::default().with_balance(Word::ONE));
+        let mut evm = Evm::<BaseEvmTypes>::new(
+            SpecId::BOGOTA,
+            BlockEnvExt::default(),
+            TxRegistry::new(),
+            database,
+            Precompiles::base(SpecId::BOGOTA),
+        );
+        let mut message = MessageExt {
+            kind: MessageKind::Create,
+            destination: created,
+            caller,
+            gas_limit: 50_000,
+            code: Bytecode::new_legacy(Bytes::from_static(&[op::PUSH1, 0x42, op::SETSELFDELEGATE])),
+            ..MessageExt::default()
+        };
+        let result = Host::execute_message(&mut evm, &mut message).unwrap();
+
+        let expected = Bytecode::new_eip7851(Address::with_last_byte(0x42));
+        assert_eq!(result.created_address, Some(created));
+        assert_eq!(result.output, expected.original_bytes());
+        assert_eq!(
+            evm.state.account(&created).unwrap().load_code().unwrap().original_bytes(),
+            expected.original_bytes(),
+        );
+        assert!(evm.state.pending_code(&created).is_none());
     }
 
     #[test]

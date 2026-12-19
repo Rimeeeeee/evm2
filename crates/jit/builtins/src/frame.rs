@@ -1,6 +1,7 @@
 //! Runtime operations for compiled frame instructions.
 
 use super::*;
+use alloy_eips::eip8141::{MAX_PROOF_CLAIM_LENGTH, MIN_PROOF_CLAIM_LENGTH};
 
 #[inline]
 pub unsafe fn __revmc_builtin_approve<T: EvmTypesHost>(
@@ -64,10 +65,19 @@ pub unsafe fn __revmc_builtin_hasclaim<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
     sp: &mut [EvmWord; 3],
 ) -> BuiltinResult {
-    let rev![verifier, key, msg] = sp;
-    *msg = ecx
-        .host()
-        .frame_has_claim(verifier.to_u256(), key.to_u256(), msg.to_u256())
+    let rev![verifier, offset, len] = sp;
+    let length = len.to_u256().saturating_to::<usize>();
+    let (offset, length) = if (MIN_PROOF_CLAIM_LENGTH..=MAX_PROOF_CLAIM_LENGTH).contains(&length) {
+        ecx.gas.spend(3 * length.div_ceil(32) as u64)?;
+        let offset = word_to_usize(offset.to_u256())?;
+        ensure_memory(ecx, offset, length)?;
+        (offset, length)
+    } else {
+        (0, 0)
+    };
+    let (memory, host) = ecx.interpreter_mut().memory_host();
+    *len = host
+        .frame_has_claim(verifier.to_u256(), memory.slice(offset, length))
         .ok_or(InstrStop::OpcodeNotFound)?
         .into();
     Ok(())

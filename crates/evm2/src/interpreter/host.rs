@@ -175,6 +175,11 @@ pub trait Host<T: EvmTypesHost> {
     /// Stores a transient storage slot.
     fn tstore(&mut self, address: &Address, key: &Word, value: &Word);
 
+    /// Changes a transaction-scoped signature vouch for the executing account.
+    fn vouch(&mut self, _address: &Address, _key: &Word, _enabled: bool) -> Result<(), HostError> {
+        Err(InstrStop::OpcodeNotFound.into())
+    }
+
     /// Records a log emitted from `address`.
     ///
     /// `LOG0`-`LOG4` pass `topics` and `data` borrowed from interpreter buffers, and other callers
@@ -208,7 +213,7 @@ pub trait Host<T: EvmTypesHost> {
     }
 
     /// Tests a resolved claim in the current frame transaction; returns `None` outside one.
-    fn frame_has_claim(&self, _verifier: Word, _key: Word, _msg: Word) -> Option<Word> {
+    fn frame_has_claim(&self, _verifier: Word, _claim: &[u8]) -> Option<Word> {
         None
     }
 
