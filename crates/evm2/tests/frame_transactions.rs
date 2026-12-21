@@ -1279,3 +1279,54 @@ fn reserved_frame_opcodes_are_undefined() {
         assert_eq!(result.frame.unwrap().stops[1], InstrStop::OpcodeNotFound);
     }
 }
+
+/// Returns code that dispatches on its input length.
+///
+/// With no input it approves execution.
+/// With one byte it `STATICCALL`s itself with two bytes.
+/// With two bytes it runs `APPROVE(inner_scope)`.
+fn static_self_approval(inner_scope: u8) -> Vec<u8> {
+    [
+        // If CALLDATASIZE == 0, jump to 0x11.
+        &[0x36, 0x80, 0x15, 0x60, 0x11, 0x57][..],
+        // If CALLDATASIZE == 1, jump to 0x17.
+        &[0x60, 0x01, 0x14, 0x60, 0x17, 0x57],
+        // APPROVE(0, 0, inner_scope).
+        &[0x60, inner_scope, 0x5f, 0x5f, 0xaa],
+        // 0x11: APPROVE(0, 0, 2).
+        &[0x5b, 0x60, 0x02, 0x5f, 0x5f, 0xaa],
+        // 0x17: STATICCALL(GAS, ADDRESS, 0, 2, 0, 0), then STOP.
+        &[0x5b, 0x5f, 0x5f, 0x60, 0x02, 0x5f, 0x30, 0x5a, 0xfa, 0x00],
+    ]
+    .concat()
+}
+
+#[test]
+fn approve_in_a_static_call_halts_outside_a_verify_frame() {
+    // The VERIFY frame approves execution only; payment is left to the SENDER frame.
+    let code = static_self_approval(1);
+    let mut evm = common::evm(common::database([(SENDER, &code[..])]));
+    let mut verify = frame(FrameMode::Verify, SENDER);
+    verify.flags = 2;
+    // The SENDER frame may approve payment, but only from inside its own `STATICCALL`.
+    let mut sender = frame(FrameMode::Sender, SENDER);
+    sender.flags = 1;
+    sender.data = Bytes::from_static(&[1]);
+    // The inner `APPROVE` halts exceptionally, so no payer is ever set.
+    assert_eq!(
+        evm.transact(&recovered(payload(vec![verify, sender]))).unwrap_err(),
+        HandlerError::InvalidFrameTransaction(FrameTransactionError::MissingPayer)
+    );
+}
+
+#[test]
+fn approve_in_a_static_call_still_approves_in_a_verify_frame() {
+    // A VERIFY frame runs static by design, and `APPROVE` may write there at any depth.
+    let code = static_self_approval(3);
+    let mut evm = common::evm(common::database([(SENDER, &code[..])]));
+    let mut verify = frame(FrameMode::Verify, SENDER);
+    verify.data = Bytes::from_static(&[1]);
+    let result = evm.transact(&recovered(payload(vec![verify]))).unwrap().discard();
+    assert!(result.status);
+    assert_eq!(result.frame.unwrap().payer, SENDER);
+}

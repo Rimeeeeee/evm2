@@ -336,9 +336,14 @@ impl<T: EvmTypes> Evm<'_, T> {
         address: Address,
         scope: U256,
         state_left: u64,
+        is_static: bool,
     ) -> Result<u64, HostError> {
         let rt = self.frame_tx.as_ref().ok_or(InstrStop::OpcodeNotFound)?;
         let f = &rt.payload.frames[rt.current_frame_index];
+        // Only a VERIFY frame lets `APPROVE` write in a static context.
+        if is_static && f.mode != FrameMode::Verify {
+            return Err(InstrStop::StateChangeDuringStaticCall.into());
+        }
         let scope = u8::try_from(scope).map_err(|_| InstrStop::Revert)?;
         if address != rt.resolved_target || scope == 0 || scope & !(f.flags & 3) != 0 {
             return Err(InstrStop::Revert.into());
@@ -474,8 +479,13 @@ impl<T: EvmTypes> Evm<'_, T> {
                 }
                 self.set_default_account_key(destination, verifier, key, &mut gas)?;
             } else {
-                let charge =
-                    self.apply_frame_approval(destination, U256::from(scope), gas.reservoir())?;
+                // The default code is native, so it never runs inside a `STATICCALL`.
+                let charge = self.apply_frame_approval(
+                    destination,
+                    U256::from(scope),
+                    gas.reservoir(),
+                    false,
+                )?;
                 gas.spend_state(charge)?;
             }
             Ok(())

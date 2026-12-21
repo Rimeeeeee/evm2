@@ -12,8 +12,12 @@ pub fn approve(cx: _, [offset, len, scope]: [Word]) -> Result {
     let output = super::control::output_memory_range(cx.gas, cx.state, offset, len)?;
     let address = cx.state.message().destination;
     let left = cx.gas.reservoir();
-    let charge =
-        cx.state.host().approve_frame(address, *scope, left).map_err(|e| cx.state.fail(e))?;
+    let is_static = cx.state.is_static();
+    let charge = cx
+        .state
+        .host()
+        .approve_frame(address, *scope, left, is_static)
+        .map_err(|e| cx.state.fail(e))?;
     cx.gas.spend_state(charge)?;
     cx.state.set_output(output);
     Err(InstrStop::Return)
