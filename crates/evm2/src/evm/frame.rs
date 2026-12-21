@@ -430,10 +430,10 @@ impl<T: EvmTypes> Evm<'_, T> {
             false
         } else {
             let code = account.load_code()?;
-            if code.eip7702_address() != Some(DEFAULT_ACCOUNT) {
+            if code.eip7702_address() != Some(DEFAULT_ACCOUNT) || !code.is_ecdsa_disabled() {
                 return Ok(None);
             }
-            code.is_ecdsa_disabled()
+            true
         };
         drop(account);
 
