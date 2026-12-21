@@ -185,6 +185,10 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         return Err(HandlerError::UnsupportedTransactionType(6));
     }
     // Check fees, blobs, nonces and gas limits before frame structure and signatures.
+    // Both fee fields fit in 128 bits, so no fee product overflows 256 bits.
+    if tx.fees.max_fee.bit_len() > 128 || tx.fees.max_priority_fee_per_gas.bit_len() > 128 {
+        return Err(invalid(FrameTransactionError::FeeOverflow));
+    }
     let gas = match req.frame_gas {
         Some(reservation) if reservation.tx == tx => reservation.gas,
         _ => FrameGas::calculate(tx, host.version())

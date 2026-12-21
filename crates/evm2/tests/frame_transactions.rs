@@ -729,7 +729,7 @@ fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowi
                 "full" => (U256::from(11), max_gas * U256::from(11) + U256::from(99), 18),
                 "partial" => (U256::from(11), max_gas * U256::from(3) + U256::ONE, 10),
                 "required" => (U256::from(11), U256::ZERO, 7),
-                _ => (U256::MAX, U256::from(17), 7),
+                _ => (U256::from(u128::MAX), U256::from(17), 7),
             };
             tx.fees.max_fee = required + headroom;
             tx.fees.max_priority_fee_per_gas = requested_tip;
