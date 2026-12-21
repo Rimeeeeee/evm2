@@ -218,11 +218,14 @@ pub trait Host<T: EvmTypesHost> {
     }
 
     /// Atomically applies approval and returns its state-gas charge.
+    ///
+    /// `is_static` tells whether the calling frame runs in a static context.
     fn approve_frame(
         &mut self,
         _address: Address,
         _scope: Word,
         _state_left: u64,
+        _is_static: bool,
     ) -> Result<u64, HostError> {
         Err(InstrStop::OpcodeNotFound.into())
     }

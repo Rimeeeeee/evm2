@@ -2675,8 +2675,9 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         address: Address,
         scope: Word,
         state_left: u64,
+        is_static: bool,
     ) -> Result<u64, HostError> {
-        self.apply_frame_approval(address, scope, state_left)
+        self.apply_frame_approval(address, scope, state_left, is_static)
     }
 
     fn frame_sstore_gas(&mut self, address: Address, key: Word, charge: u64, refill: u64) -> u64 {
