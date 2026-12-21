@@ -5,7 +5,7 @@ mod common;
 use alloy_consensus::{TxEip8141, TxLegacy, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
-    eip8141::{Frame, FrameMode, FrameStatus},
+    eip8141::{DEFAULT_ACCOUNT, Frame, FrameMode, FrameStatus, SECP256K1_VERIFIER},
 };
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 use common::{
@@ -249,6 +249,59 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
         evm.transact(&recovered(tx)).unwrap_err(),
         HandlerError::InvalidFrameTransaction(FrameTransactionError::VerifyFrameFailed)
     );
+}
+
+#[test]
+fn eip7702_delegation_to_the_default_account_does_not_run_the_default_code() {
+    let key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let public = key.verifying_key().to_sec1_point(false);
+    let sender = Address::from_raw_public_key(&public.as_bytes()[1..]);
+    // The ECDSA key of `sender` signs a claim that the default code would accept.
+    let mut tx = payload(vec![
+        common::proof(SECP256K1_VERIFIER, sender.into_word(), B256::ZERO, &[0; 65]),
+        frame(FrameMode::Verify, sender),
+    ]);
+    tx.sender = sender;
+    let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
+    let mut data = tx.frames[0].data.to_vec();
+    data[66] = recovery.to_byte();
+    data[67..].copy_from_slice(signature.to_bytes().as_slice());
+    tx.frames[0].data = data.into();
+    // `0xef0100 || DEFAULT_ACCOUNT` is an ordinary delegation to an address without code.
+    let mut evm = evm(&[], &[]);
+    evm.overlay_db_mut().insert_account_info(
+        &sender,
+        AccountInfo::default()
+            .with_balance(U256::from(1_000_000_000))
+            .with_code(Bytecode::new_eip7702(DEFAULT_ACCOUNT)),
+    );
+    // The VERIFY frame runs the empty code at `DEFAULT_ACCOUNT`, so nothing approves a payer.
+    assert_eq!(
+        evm.transact(&recovered(tx)).unwrap_err(),
+        HandlerError::InvalidFrameTransaction(FrameTransactionError::MissingPayer)
+    );
+}
+
+#[test]
+fn eip7702_delegation_to_the_default_account_charges_the_delegate_access() {
+    // `BODY` is delegated to `DEFAULT_ACCOUNT` by EIP-7702; `OTHER` has no code.
+    let mut evm = evm(&[], &[]);
+    evm.overlay_db_mut().insert_account_info(
+        &BODY,
+        AccountInfo::default().with_code(Bytecode::new_eip7702(DEFAULT_ACCOUNT)),
+    );
+    let params = &evm.version().gas_params;
+    let delegate_access =
+        params.get(GasId::WarmStorageReadCost) + params.get(GasId::ColdAccountAdditionalCost);
+    let tx = recovered(payload(vec![
+        frame(FrameMode::Verify, SENDER),
+        frame(FrameMode::Default, BODY),
+        frame(FrameMode::Default, OTHER),
+    ]));
+    let receipts = evm.transact(&tx).unwrap().discard().frame.unwrap().receipts;
+    // Both targets are cold and run empty code; only `BODY` also loads its cold delegate.
+    assert!(receipts.iter().all(|r| r.status == FrameStatus::Success));
+    assert_eq!(receipts[1].gas_used.execution, receipts[2].gas_used.execution + delegate_access);
 }
 
 #[test]

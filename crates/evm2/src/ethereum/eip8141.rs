@@ -757,7 +757,8 @@ fn execute_frame<T: EvmTypes>(
             && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
             && let Some(delegate) = code.eip7702_address()
         {
-            if delegate == DEFAULT_ACCOUNT {
+            // Only a keyed account runs the default code; an EIP-7702 delegation is followed.
+            if delegate == DEFAULT_ACCOUNT && code.is_ecdsa_disabled() {
                 code = Bytecode::default();
             } else {
                 gas.spend(warm)?;
