@@ -39,6 +39,9 @@ fn evm(version: Version, block: BlockEnvExt) -> (Evm<'static, BaseEvmTypes>, Arc
     (evm, reads)
 }
 
+/// The largest value of either fee field, `2^128 - 1`.
+const MAX_FEE: U256 = U256::from_limbs([u64::MAX, u64::MAX, 0, 0]);
+
 const fn invalid(reason: FrameTransactionError) -> HandlerError {
     HandlerError::InvalidFrameTransaction(reason)
 }
@@ -302,7 +305,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
             "blob count",
             |tx, version, _| {
                 tx.blob_versioned_hashes = vec![blob_hash(); version.max_blobs_per_tx + 1];
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FEE;
             },
             HandlerError::TooManyBlobs {
                 have: version.max_blobs_per_tx + 1,
@@ -313,7 +316,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
             "blob version",
             |tx, _, _| {
                 tx.blob_versioned_hashes.push(B256::ZERO);
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FEE;
             },
             HandlerError::BlobVersionNotSupported,
         ),
@@ -332,7 +335,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
         (
             "base-fee charge overflow",
             |tx, _, block| {
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FEE;
                 block.basefee = U256::MAX;
             },
             invalid(FrameTransactionError::BaseFeeOverflow),
@@ -341,7 +344,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
             "blob charge overflow",
             |tx, _, block| {
                 tx.blob_versioned_hashes.push(blob_hash());
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FEE;
                 block.blob_basefee = U256::MAX;
             },
             invalid(FrameTransactionError::BaseFeeOverflow),
@@ -491,10 +494,10 @@ fn valid_structure_boundaries_reach_database_validation() {
         ("constrained expiry", |tx, _| tx.frames.push(valid_expiry())),
         ("maximum blob count", |tx, version| {
             tx.blob_versioned_hashes = vec![blob_hash(); version.max_blobs_per_tx];
-            tx.fees.max_fee = U256::MAX;
+            tx.fees.max_fee = MAX_FEE;
         }),
-        ("maximum aggregate budget", |tx, _| tx.fees.max_fee = U256::MAX),
-        ("maximum priority with zero budget", |tx, _| tx.fees.max_priority_fee_per_gas = U256::MAX),
+        ("maximum aggregate budget", |tx, _| tx.fees.max_fee = MAX_FEE),
+        ("maximum priority with zero budget", |tx, _| tx.fees.max_priority_fee_per_gas = MAX_FEE),
     ];
     for (name, prepare) in cases {
         let mut tx = payload();
@@ -571,7 +574,7 @@ fn frame_environment_errors_follow_validation_order() {
 
     let mut tx = payload();
     tx.blob_versioned_hashes = vec![B256::ZERO; version.max_blobs_per_tx + 1];
-    tx.fees.max_fee = U256::MAX;
+    tx.fees.max_fee = MAX_FEE;
     tx.nonce = u64::MAX;
     tx.frames[1].flags = 0x80;
     assert_static_error(
@@ -671,4 +674,15 @@ fn invalid_native_claims_are_rejected_before_any_prefix_state_access() {
         );
         assert_eq!(reads.load(Ordering::Relaxed), 0);
     }
+}
+
+#[test]
+fn fee_fields_from_2_pow_128_are_rejected_without_reads() {
+    // `2^128` is one more than the largest fee either field may carry.
+    let mut tx = payload();
+    tx.fees.max_fee = MAX_FEE + U256::ONE;
+    assert_static_error("max fee", tx, invalid(FrameTransactionError::FeeOverflow));
+    let mut tx = payload();
+    tx.fees.max_priority_fee_per_gas = MAX_FEE + U256::ONE;
+    assert_static_error("max priority fee", tx, invalid(FrameTransactionError::FeeOverflow));
 }

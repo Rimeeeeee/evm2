@@ -71,4 +71,7 @@ pub enum FrameTransactionError {
     /// Validation prefix requires an EIP-8141 transaction.
     #[error("validation prefix requires an EIP-8141 transaction")]
     PrefixRequiresFrameTransaction,
+    /// EIP-8141 max fee or max priority fee per gas does not fit in 128 bits.
+    #[error("EIP-8141 fee field does not fit in 128 bits")]
+    FeeOverflow,
 }
