@@ -108,9 +108,19 @@ fn approval_executes_body_and_commits_explicit_sender_nonce(
 }
 
 #[rstest::rstest]
-fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: bool) {
-    let mut db = common::database([(SENDER, APPROVE_BOTH), (OTHER, &[0x60, 42, 0x5f, 0x55, 0x00])]);
-    db.insert_account_info(&BODY, AccountInfo::default().with_code(Bytecode::new_eip7702(OTHER)));
+#[case::contract(OTHER, 42)]
+#[case::precompile(Address::with_last_byte(4), 0)]
+fn frames_respect_eip7702_delegation_activation(
+    #[case] delegate: Address,
+    #[case] expected: u64,
+    #[values(false, true)] enabled: bool,
+) {
+    let mut db =
+        common::database([(SENDER, APPROVE_BOTH), (delegate, &[0x60, 42, 0x5f, 0x55, 0x00])]);
+    db.insert_account_info(
+        &BODY,
+        AccountInfo::default().with_code(Bytecode::new_eip7702(delegate)),
+    );
     let mut evm = common::evm(db);
     let mut version = *evm.version();
     version.features.set(EvmFeatures::EIP7702, enabled);
@@ -122,7 +132,7 @@ fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: 
         result.frame.unwrap().stops[1],
         if enabled { InstrStop::Stop } else { InstrStop::OpcodeNotFound },
     );
-    assert_eq!(stored(&mut evm, BODY, U256::ZERO), U256::from(if enabled { 42 } else { 0 }));
+    assert_eq!(stored(&mut evm, BODY, U256::ZERO), U256::from(if enabled { expected } else { 0 }));
 }
 
 #[test]
