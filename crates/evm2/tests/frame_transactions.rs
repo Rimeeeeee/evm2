@@ -108,9 +108,19 @@ fn approval_executes_body_and_commits_explicit_sender_nonce(
 }
 
 #[rstest::rstest]
-fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: bool) {
-    let mut db = common::database([(SENDER, APPROVE_BOTH), (OTHER, &[0x60, 42, 0x5f, 0x55, 0x00])]);
-    db.insert_account_info(&BODY, AccountInfo::default().with_code(Bytecode::new_eip7702(OTHER)));
+#[case::contract(OTHER, 42)]
+#[case::precompile(Address::with_last_byte(4), 0)]
+fn frames_respect_eip7702_delegation_activation(
+    #[case] delegate: Address,
+    #[case] expected: u64,
+    #[values(false, true)] enabled: bool,
+) {
+    let mut db =
+        common::database([(SENDER, APPROVE_BOTH), (delegate, &[0x60, 42, 0x5f, 0x55, 0x00])]);
+    db.insert_account_info(
+        &BODY,
+        AccountInfo::default().with_code(Bytecode::new_eip7702(delegate)),
+    );
     let mut evm = common::evm(db);
     let mut version = *evm.version();
     version.features.set(EvmFeatures::EIP7702, enabled);
@@ -122,7 +132,7 @@ fn frames_respect_eip7702_delegation_activation(#[values(false, true)] enabled: 
         result.frame.unwrap().stops[1],
         if enabled { InstrStop::Stop } else { InstrStop::OpcodeNotFound },
     );
-    assert_eq!(stored(&mut evm, BODY, U256::ZERO), U256::from(if enabled { 42 } else { 0 }));
+    assert_eq!(stored(&mut evm, BODY, U256::ZERO), U256::from(if enabled { expected } else { 0 }));
 }
 
 #[test]
@@ -136,6 +146,74 @@ fn executable_prefix_discards_nonce_and_does_not_execute_body() {
     assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), 0);
     let result = evm.transact(&tx).unwrap().discard();
     assert_eq!(result.frame.unwrap().receipts[1].status, FrameStatus::Failure);
+}
+
+#[test]
+fn native_default_account_requires_both_keys_for_rotation() {
+    use alloy_eips::eip8141::{
+        DEFAULT_ACCOUNT, DEFAULT_ACCOUNT_KEY_SLOT, SECP256K1_VERIFIER, SET_KEY_SELECTOR,
+    };
+
+    let signing_key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let public = signing_key.verifying_key().to_sec1_point(false);
+    let sender = Address::from_raw_public_key(&public.as_bytes()[1..]);
+    let mut evm = common::evm(common::database([(sender, &[][..]), (OTHER, &[0][..])]));
+    let old_key = [6; 44];
+    let new_key = [9; 32];
+    let params = &evm.version().gas_params;
+    let install_state_gas =
+        params.get(GasId::TxEip7702PerAuthState) + 3 * params.get(GasId::SstoreSetState);
+    let key_frame = |key: &[u8]| {
+        let mut action = frame(FrameMode::Sender, sender);
+        action.limits.state = install_state_gas;
+        action.data = [&SET_KEY_SELECTOR[..], OTHER.as_slice(), key].concat().into();
+        action
+    };
+    let prove = |key: &[u8]| {
+        let mut claim = frame(FrameMode::Proof, OTHER);
+        claim.limits.execution = 4_000;
+        claim.limits.state = 0;
+        claim.data = [&[key.len() as u8, 40][..], key, &[0; 40]].concat().into();
+        claim
+    };
+
+    let mut migrate = payload(vec![
+        common::proof(SECP256K1_VERIFIER, sender.into_word(), B256::ZERO, &[0; 65]),
+        prove(&old_key),
+        frame(FrameMode::Verify, sender),
+        key_frame(&old_key),
+    ]);
+    migrate.sender = sender;
+    let (signature, recovery) =
+        signing_key.sign_prehash_recoverable(migrate.signature_hash().as_slice());
+    let mut claim = migrate.frames[0].data.to_vec();
+    claim[66] = recovery.to_byte();
+    claim[67..].copy_from_slice(signature.to_bytes().as_slice());
+    migrate.frames[0].data = claim.into();
+    let result = evm.transact(&recovered(migrate)).unwrap().commit();
+    let receipts = result.frame.unwrap().receipts;
+    assert_eq!(receipts[3].status, FrameStatus::Success);
+    assert_eq!(receipts[3].gas_used.state, install_state_gas);
+    let code = evm.state_mut().account(&sender).unwrap().load_code().unwrap();
+    assert_eq!(code.eip7702_address(), Some(DEFAULT_ACCOUNT));
+    assert!(code.is_ecdsa_disabled());
+
+    let mut rotate =
+        payload(vec![prove(&old_key), frame(FrameMode::Verify, sender), key_frame(&new_key)]);
+    rotate.sender = sender;
+    rotate.nonce = 1;
+    let result = evm.transact(&recovered(rotate.clone())).unwrap().discard();
+    assert_eq!(result.frame.unwrap().receipts[2].status, FrameStatus::Failure);
+
+    rotate.frames.insert(1, prove(&new_key));
+    let result = evm.transact(&recovered(rotate)).unwrap().commit();
+    assert_eq!(result.frame.unwrap().receipts[3].status, FrameStatus::Success);
+    let key_word = stored(&mut evm, sender, DEFAULT_ACCOUNT_KEY_SLOT).to_be_bytes::<32>();
+    assert_eq!(&key_word[..20], OTHER.as_slice());
+    assert_eq!(key_word[20], 32);
+    assert_eq!(&key_word[21..], &[9; 11]);
+    let unused = stored(&mut evm, sender, DEFAULT_ACCOUNT_KEY_SLOT + U256::from(2));
+    assert_eq!(unused.to_be_bytes::<32>()[0], 6);
 }
 
 #[test]
@@ -156,8 +234,8 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     tx.sender = sender;
     let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
     let mut data = tx.frames[0].data.to_vec();
-    data[64] = recovery.to_byte();
-    data[65..].copy_from_slice(signature.to_bytes().as_slice());
+    data[66] = recovery.to_byte();
+    data[67..].copy_from_slice(signature.to_bytes().as_slice());
     tx.frames[0].data = data.into();
     let mut evm = evm(&[], &[]);
     evm.overlay_db_mut().insert_account_info(
@@ -174,8 +252,8 @@ fn empty_account_verification_uses_the_canonical_secp256k1_claim() {
     );
     let (signature, recovery) = key.sign_prehash_recoverable(tx.signature_hash().as_slice());
     let mut data = tx.frames[0].data.to_vec();
-    data[64] = recovery.to_byte();
-    data[65..].copy_from_slice(signature.to_bytes().as_slice());
+    data[66] = recovery.to_byte();
+    data[67..].copy_from_slice(signature.to_bytes().as_slice());
     tx.frames[0].data = data.into();
     assert_eq!(
         evm.transact(&recovered(tx)).unwrap_err(),
@@ -223,7 +301,7 @@ fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
                     data.pop();
                 }
                 "long" => data.push(0),
-                "other" => data[0] ^= 1,
+                "other" => data[0] = 0xff,
                 _ => {}
             }
             let mut migrate = frame(FrameMode::Sender, sender);
@@ -256,8 +334,8 @@ fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
             let (signature, recovery) =
                 key.sign_prehash_recoverable(tx.signature_hash().as_slice());
             let mut proof = tx.frames[0].data.to_vec();
-            proof[64] = recovery.to_byte();
-            proof[65..].copy_from_slice(signature.to_bytes().as_slice());
+            proof[66] = recovery.to_byte();
+            proof[67..].copy_from_slice(signature.to_bytes().as_slice());
             tx.frames[0].data = proof.into();
             let wallet: &[u8] = if case == "rollback" { &[0x5f, 0x5f, 0xfd] } else { &[0x00] };
             let mut db =
@@ -409,7 +487,7 @@ fn aggregate_fee_signature_hash_preserves_full_width_budget_and_priority() {
 }
 
 #[test]
-fn preparation_uses_the_active_execution_cap() {
+fn preparation_uses_the_active_frame_gas_caps() {
     let mut evm = evm(&[], &[]);
     let mut version = *evm.version();
     version.tx_gas_limit_cap = 40_000_000;
@@ -417,8 +495,19 @@ fn preparation_uses_the_active_execution_cap() {
     evm.set_block(BlockEnvExt { gas_limit: U256::from(50_000_000), ..*evm.block() });
     let mut verify = frame(FrameMode::Verify, SENDER);
     verify.limits.execution = 20_000_000;
-    let tx = recovered(payload(vec![verify]));
+    let tx = payload(vec![verify]);
+    let gas_limit = FrameGas::calculate(&tx, &version).unwrap().maximum;
+    let tx = recovered(tx);
+    version.tx_total_gas_cap = gas_limit;
+    set_version(&mut evm, version);
     assert!(evm.transact(&tx).unwrap().discard().status);
+
+    version.tx_total_gas_cap -= 1;
+    set_version(&mut evm, version);
+    assert_eq!(
+        evm.transact(&tx).err(),
+        Some(HandlerError::TxGasLimitGreaterThanCap { gas_limit, cap: version.tx_total_gas_cap }),
+    );
 }
 
 #[test]
@@ -632,7 +721,7 @@ fn elided_witness_hash_and_intrinsic_commit_to_length_instead_of_contents() {
 }
 
 #[test]
-fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowing_tips() {
+fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_capped_tips() {
     let beneficiary = Address::with_last_byte(0xd0);
     for blobs in [false, true] {
         for kind in ["full", "partial", "required", "capped"] {
@@ -661,7 +750,7 @@ fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowi
                 "full" => (U256::from(11), max_gas * U256::from(11) + U256::from(99), 18),
                 "partial" => (U256::from(11), max_gas * U256::from(3) + U256::ONE, 10),
                 "required" => (U256::from(11), U256::ZERO, 7),
-                _ => (U256::MAX, U256::from(17), 7),
+                _ => (alloy_eips::eip8141::MAX_FRAME_FEE, U256::from(17), 7),
             };
             tx.fees.max_fee = required + headroom;
             tx.fees.max_priority_fee_per_gas = requested_tip;

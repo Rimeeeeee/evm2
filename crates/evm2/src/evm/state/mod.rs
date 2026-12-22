@@ -58,6 +58,7 @@ pub struct State<'a> {
     storage_pool: storage_pool::StoragePool,
     /// Transaction-scoped EIP-1153 transient storage keyed by account address and slot.
     transient_storage: StorageKeyMap<Word>,
+    vouches: StorageKeyMap<()>,
     /// Pending delegations invisible until their successful outermost frame completes.
     pending_code: AddressMap<PendingCode>,
     /// Inner state.
@@ -72,6 +73,7 @@ pub struct State<'a> {
 pub struct StateSnapshot {
     accounts: AddressMap<Account>,
     transient_storage: StorageKeyMap<Word>,
+    vouches: StorageKeyMap<()>,
     pending_code: AddressMap<PendingCode>,
     cache: Cache,
     bal_context: BalContext,
@@ -89,6 +91,7 @@ impl StateSnapshot {
             accounts: self.accounts,
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: self.transient_storage,
+            vouches: self.vouches,
             pending_code: self.pending_code,
             inner: StateInner {
                 database: CacheDB {
@@ -120,6 +123,7 @@ impl State<'_> {
         StateSnapshot {
             accounts: self.accounts.clone(),
             transient_storage: self.transient_storage.clone(),
+            vouches: self.vouches.clone(),
             pending_code: self.pending_code.clone(),
             cache: self.database.cache.clone(),
             bal_context: self.database.bal_context.clone(),
@@ -154,6 +158,7 @@ impl State<'_> {
             accounts: AddressMap::default(),
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: StorageKeyMap::default(),
+            vouches: StorageKeyMap::default(),
             pending_code: AddressMap::default(),
             inner: StateInner {
                 database,
@@ -251,6 +256,7 @@ impl<'a> State<'a> {
             accounts: AddressMap::default(),
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: StorageKeyMap::default(),
+            vouches: StorageKeyMap::default(),
             pending_code: AddressMap::default(),
             inner: StateInner {
                 database: CacheDB::new(initial),
@@ -622,6 +628,7 @@ impl<'a> State<'a> {
         }
         clear_bounded(accounts);
         clear_bounded(transient_storage);
+        clear_bounded(&mut self.vouches);
         clear_bounded(&mut self.pending_code);
         prewarm_set.clear();
         journal.clear();
@@ -650,6 +657,10 @@ impl<'a> State<'a> {
         let previous = self.pending_code.insert(address, code);
         self.inner.push_journal(|| JournalEntry::PendingCode { address, previous });
         Ok(true)
+    }
+
+    pub(crate) fn pending_code(&self, address: &Address) -> Option<&PendingCode> {
+        self.pending_code.get(address)
     }
 
     /// Writes one pending delegation, preserving outer rollback.
@@ -1015,6 +1026,27 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Whether the account has vouched for this signature within the current transaction.
+    pub(crate) fn is_vouched(&self, address: &Address, key: &Word) -> bool {
+        self.vouches.contains_key(&StorageKey::new(*address, *key))
+    }
+
+    pub(crate) fn set_vouch(&mut self, address: &Address, key: &Word, enabled: bool) {
+        let slot = StorageKey::new(*address, *key);
+        let changed = if enabled {
+            self.vouches.insert(slot, ()).is_none()
+        } else {
+            self.vouches.remove(&slot).is_some()
+        };
+        if changed {
+            self.inner.push_journal(|| JournalEntry::VouchChanged {
+                address: *address,
+                key: *key,
+                previous: !enabled,
+            });
+        }
+    }
+
     /// Removes and returns every transient storage slot owned by `address`.
     ///
     /// This is intended for transaction-finalization policies that encode per-account pending
@@ -1081,6 +1113,14 @@ impl<'a> State<'a> {
                         self.transient_storage.remove(&StorageKey::new(address, key));
                     }
                 },
+                JournalEntry::VouchChanged { address, key, previous } => {
+                    let slot = StorageKey::new(address, key);
+                    if previous {
+                        self.vouches.insert(slot, ());
+                    } else {
+                        self.vouches.remove(&slot);
+                    }
+                }
                 JournalEntry::PendingCode { address, previous } => {
                     if let Some(previous) = previous {
                         self.pending_code.insert(address, previous);

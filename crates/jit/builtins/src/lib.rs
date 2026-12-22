@@ -506,6 +506,22 @@ pub unsafe fn __revmc_builtin_tstore<T: EvmTypesHost>(
 }
 
 #[inline]
+pub unsafe fn __revmc_builtin_vouch<T: EvmTypesHost>(
+    ecx: &mut EvmContext<'_, '_, '_, T>,
+    sp: &mut [EvmWord; 2],
+) -> BuiltinResult {
+    let rev![key, value] = sp;
+    require_non_staticcall(ecx)?;
+    let address = ecx.message().destination;
+    let interpreter = ecx.interpreter_mut();
+    interpreter
+        .host()
+        .vouch(&address, &key.to_u256(), !value.to_u256().is_zero())
+        .map_err(|error| interpreter.fail(error))?;
+    Ok(())
+}
+
+#[inline]
 pub unsafe fn __revmc_builtin_host_instruction<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
     sp: *mut EvmWord,
@@ -1044,17 +1060,18 @@ pub unsafe fn __revmc_builtin_selfdestruct<T: EvmTypesHost>(
         ecx.gas.spend_state(ecx.gas_params().new_account_state_gas())?;
     }
 
-    // The revert undoes the self-destruction above.
-    if ecx
-        .host()
-        .selfdestruct_reverts(address)
-        .map_err(|error| ecx.interpreter_mut().fail(error))?
-    {
-        return Err(InstrStop::Revert.into());
-    }
-
-    if !res.previously_destroyed {
-        ecx.gas.record_refund(ecx.gas_params().get(GasId::SelfdestructRefund) as i64);
+    if !ecx.enables(EvmFeatures::EIP4758) {
+        // The revert undoes the self-destruction above.
+        if ecx
+            .host()
+            .selfdestruct_reverts(address)
+            .map_err(|error| ecx.interpreter_mut().fail(error))?
+        {
+            return Err(InstrStop::Revert.into());
+        }
+        if !res.previously_destroyed {
+            ecx.gas.record_refund(ecx.gas_params().get(GasId::SelfdestructRefund) as i64);
+        }
     }
 
     Err(InstrStop::SelfDestruct.into())
@@ -1136,6 +1153,7 @@ mod abi {
         __revmc_builtin_sstore(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
         __revmc_builtin_tload(ecx: &mut EvmContext<'_, '_, '_, T>, key: &mut EvmWord);
         __revmc_builtin_tstore(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
+        __revmc_builtin_vouch(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2]) -> BuiltinResult;
         __revmc_builtin_mcopy(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 3]) -> BuiltinResult;
         __revmc_builtin_host_instruction(ecx: &mut EvmContext<'_, '_, '_, T>, sp: *mut EvmWord, pc: usize, io: usize) -> BuiltinResult;
         __revmc_builtin_log(ecx: &mut EvmContext<'_, '_, '_, T>, sp: *mut EvmWord, n: u8) -> BuiltinResult;

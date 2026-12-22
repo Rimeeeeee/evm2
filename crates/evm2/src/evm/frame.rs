@@ -7,7 +7,7 @@ use crate::{
     Evm, EvmFeatures, EvmTypes, EvmTypesHost, HostError,
     bytecode::Bytecode,
     ethereum::eip8141::FrameValidationResult,
-    interpreter::{GasTracker, InstrStop, Message, MessageResult, MessageResultExt, op},
+    interpreter::{GasTracker, Host, InstrStop, Message, MessageResult, MessageResultExt, op},
     registry::HandlerResult,
     version::GasId,
 };
@@ -15,10 +15,14 @@ use alloc::{sync::Arc, vec::Vec};
 use alloy_consensus::{TxEip8141, transaction::Recovered};
 use alloy_eips::{
     Typed2718,
-    eip8141::{FrameMode, FrameStatus, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR},
+    eip8141::{
+        DEFAULT_ACCOUNT, DEFAULT_ACCOUNT_KEY_SLOT, FrameMode, FrameStatus, MAX_PROOF_CLAIM_LENGTH,
+        ProofClaim, SECP256K1_VERIFIER, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR,
+        SET_KEY_SELECTOR, VOUCH_DATA_LENGTH, VOUCH_SELECTOR,
+    },
 };
 use alloy_primitives::{
-    Address, B256, Bytes, KECCAK256_EMPTY, U256,
+    Address, Bytes, KECCAK256_EMPTY, U256,
     map::{HashMap, HashSet},
 };
 
@@ -42,7 +46,7 @@ pub(crate) struct FrameApprovalState {
 #[derive(Debug)]
 pub(crate) struct FrameTransactionRuntime {
     pub(crate) payload: Arc<TxEip8141>,
-    pub(crate) signature_hash: B256,
+    pub(crate) signature_hash: [u8; 40],
     pub(crate) max_cost: U256,
     pub(crate) current_frame_index: usize,
     pub(crate) resolved_target: Address,
@@ -57,7 +61,7 @@ pub(crate) struct FrameTransactionRuntime {
     /// Revertible state-gas attribution across top-level frames.
     state_gas: FrameStateGas,
     /// Resolved claims, indexed once so HASCLAIM has constant-time queries.
-    claims: HashSet<(U256, U256, U256)>,
+    claims: HashSet<(U256, [u8; MAX_PROOF_CLAIM_LENGTH])>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,7 +84,7 @@ enum FrameStateGasJournalEntry {
 }
 
 impl FrameTransactionRuntime {
-    pub(crate) fn new(payload: Arc<TxEip8141>, signature_hash: B256, max_cost: U256) -> Self {
+    pub(crate) fn new(payload: Arc<TxEip8141>, signature_hash: [u8; 40], max_cost: U256) -> Self {
         let frame_count = payload.frames.len();
         let claims = payload
             .frames
@@ -90,8 +94,7 @@ impl FrameTransactionRuntime {
                 frame.proof().map(|claim| {
                     (
                         U256::from_be_bytes(frame.resolved_target(payload.sender).into_word().0),
-                        U256::from_be_bytes(claim.key.0),
-                        U256::from_be_bytes(claim.resolved_message(signature_hash).0),
+                        Self::resolved_claim(claim, &signature_hash),
                     )
                 })
             })
@@ -122,7 +125,6 @@ impl FrameTransactionRuntime {
             3 => tx.fees.max_priority_fee_per_gas,
             4 => tx.fees.max_fee,
             7 => U256::from(tx.blob_versioned_hashes.len()),
-            8 => U256::from_be_bytes(self.signature_hash.0),
             9 => U256::from(tx.frames.len()),
             10 => U256::from(self.current_frame_index),
             11 => U256::from(state_left),
@@ -154,8 +156,36 @@ impl FrameTransactionRuntime {
         })
     }
 
-    pub(super) fn has_claim(&self, verifier: U256, key: U256, msg: U256) -> U256 {
-        U256::from(self.claims.contains(&(verifier, key, msg)))
+    fn resolved_claim(claim: ProofClaim<'_>, hash: &[u8; 40]) -> [u8; MAX_PROOF_CLAIM_LENGTH] {
+        let mut encoded = [0; MAX_PROOF_CLAIM_LENGTH];
+        let end = claim.encoded.len();
+        let msg_start = end - claim.msg.len();
+        encoded[..msg_start].copy_from_slice(&claim.encoded[..msg_start]);
+        encoded[msg_start..end].copy_from_slice(claim.resolved_message(hash));
+        encoded
+    }
+
+    pub(super) fn has_claim(&self, verifier: U256, encoded: &[u8]) -> U256 {
+        U256::from(ProofClaim::parse(encoded).is_some_and(|claim| {
+            claim.proof.is_empty()
+                && self
+                    .claims
+                    .contains(&(verifier, Self::resolved_claim(claim, &self.signature_hash)))
+        }))
+    }
+
+    fn proves_key(&self, verifier: Address, key: &[u8]) -> bool {
+        let verifier = U256::from_be_bytes(verifier.into_word().0);
+        let mut encoded = [0; MAX_PROOF_CLAIM_LENGTH];
+        let end_key = 2 + key.len();
+        encoded[0] = key.len() as u8;
+        encoded[2..end_key].copy_from_slice(key);
+        [32, 40].into_iter().any(|digest_len| {
+            encoded[1] = digest_len as u8;
+            encoded[end_key..end_key + digest_len]
+                .copy_from_slice(&self.signature_hash[..digest_len]);
+            self.claims.contains(&(verifier, encoded))
+        })
     }
 
     pub(super) fn is_proof(&self) -> bool {
@@ -373,58 +403,183 @@ impl<T: EvmTypes> Evm<'_, T> {
         let Some(rt) = &self.frame_tx else {
             return Ok(None);
         };
+        let destination = message.destination;
         if message.depth != self.initial_call_depth()
+            || message.code_address != destination
+            || !message.code.original_byte_slice().is_empty()
             || self.precompiles().contains(&message.call_target)
             || alloy_eips::eip8141::is_protocol_verifier(message.call_target)
-            || self.state.account(&message.destination)?.code_hash() != KECCAK256_EMPTY
         {
             return Ok(None);
         }
-        let f = &rt.payload.frames[rt.current_frame_index];
-        let scope = f.flags & 3;
-        let migration = f.mode == FrameMode::Sender
-            && message.destination == rt.payload.sender
-            && f.data.starts_with(&SET_DELEGATE_SELECTOR);
-        if f.mode != FrameMode::Verify && !migration {
+
+        let frame = &rt.payload.frames[rt.current_frame_index];
+        let scope = frame.flags & 3;
+        let verify = frame.mode == FrameMode::Verify;
+        let sender_operation = frame.mode == FrameMode::Sender
+            && destination == rt.payload.sender
+            && (frame.data.starts_with(&SET_DELEGATE_SELECTOR)
+                || frame.data.starts_with(&SET_KEY_SELECTOR)
+                || frame.data.starts_with(&VOUCH_SELECTOR));
+        if !verify && !sender_operation {
             return Ok(None);
         }
-        let delegate = (migration && f.data.len() == SET_DELEGATE_DATA_LENGTH)
-            .then(|| Address::from_slice(&f.data[4..]));
-        let valid = if migration {
-            delegate.is_some_and(|address| !address.is_zero())
+        let input = frame.data.clone();
+        let mut account = self.state.account(&destination)?;
+        let code_empty = account.code_hash() == KECCAK256_EMPTY;
+        let keyed = if code_empty {
+            false
         } else {
-            scope != 0 && f.data.is_empty()
-        } && rt.has_claim(
-            U256::from_be_bytes(alloy_eips::eip8141::SECP256K1_VERIFIER.into_word().0),
-            U256::from_be_bytes(message.destination.into_word().0),
-            U256::from_be_bytes(rt.signature_hash.0),
-        ) == U256::ONE;
-        let mut gas = GasTracker::new_isolated(message.gas_limit, message.reservoir);
-        let stop = if valid {
-            let result = if let Some(delegate) = delegate {
-                self.set_default_delegate(message.destination, delegate, &mut gas)
-            } else {
-                self.apply_frame_approval(message.destination, U256::from(scope), gas.reservoir())
-                    .map(|cost| {
-                        gas.spend_state(cost).expect("approval checked state budget");
-                    })
-            };
-            match result {
-                Ok(()) => InstrStop::Return,
-                Err(HostError::Halt(stop)) => stop,
-                Err(HostError::Execution(error)) => return Err(error),
+            let code = account.load_code()?;
+            if !code.is_ecdsa_disabled() || code.eip7702_address() != Some(DEFAULT_ACCOUNT) {
+                return Ok(None);
             }
-        } else {
-            InstrStop::Revert
+            true
         };
-        gas.settle_gas(stop);
+        drop(account);
+
+        let mut gas = GasTracker::new_isolated(message.gas_limit, message.reservoir);
+        let result = (|| -> Result<(), HostError> {
+            if verify && (scope == 0 || !input.is_empty()) {
+                return Err(InstrStop::Revert.into());
+            }
+            let vouch = input.starts_with(&VOUCH_SELECTOR);
+            if vouch && input.len() != VOUCH_DATA_LENGTH {
+                return Err(InstrStop::Revert.into());
+            }
+            let (delegate, new_key) = if input.starts_with(&SET_DELEGATE_SELECTOR) {
+                if input.len() != SET_DELEGATE_DATA_LENGTH {
+                    return Err(InstrStop::Revert.into());
+                }
+                let delegate = Address::from_slice(&input[SET_DELEGATE_SELECTOR.len()..]);
+                if delegate.is_zero() || delegate == DEFAULT_ACCOUNT {
+                    return Err(InstrStop::Revert.into());
+                }
+                (Some(delegate), None)
+            } else if input.starts_with(&SET_KEY_SELECTOR) {
+                if !(53..=85).contains(&input.len()) {
+                    return Err(InstrStop::Revert.into());
+                }
+                (None, Some((Address::from_slice(&input[1..21]), &input[21..])))
+            } else {
+                (None, None)
+            };
+
+            if !self.proves_default_account_key(destination, keyed, &mut gas)? {
+                return Err(InstrStop::Revert.into());
+            }
+            if let Some(delegate) = delegate {
+                self.set_default_delegate(destination, delegate, code_empty, &mut gas)?;
+            } else if let Some((verifier, key)) = new_key {
+                if !self.frame_tx.as_ref().unwrap().proves_key(verifier, key) {
+                    return Err(InstrStop::Revert.into());
+                }
+                if !keyed {
+                    self.set_default_delegate(destination, DEFAULT_ACCOUNT, code_empty, &mut gas)?;
+                }
+                self.set_default_account_key(destination, verifier, key, &mut gas)?;
+            } else if vouch {
+                gas.spend(u64::from(self.execution_config.opcode_config().static_gas(op::VOUCH)))?;
+                let key = U256::from_be_slice(&input[1..33]);
+                let enabled = input[33..].iter().any(|byte| *byte != 0);
+                self.state.set_vouch(&destination, &key, enabled);
+            } else {
+                let charge =
+                    self.apply_frame_approval(destination, U256::from(scope), gas.reservoir())?;
+                gas.spend_state(charge)?;
+            }
+            Ok(())
+        })();
+
+        let stop = match result {
+            Ok(()) => InstrStop::Return,
+            Err(HostError::Halt(stop)) => stop,
+            Err(HostError::Execution(error)) => return Err(error),
+        };
         Ok(Some(MessageResultExt { stop, gas, output: Bytes::new(), ..Default::default() }))
+    }
+
+    fn proves_default_account_key(
+        &mut self,
+        address: Address,
+        keyed: bool,
+        gas: &mut GasTracker,
+    ) -> Result<bool, HostError> {
+        if !keyed {
+            return Ok(self
+                .frame_tx
+                .as_ref()
+                .unwrap()
+                .proves_key(SECP256K1_VERIFIER, address.into_word().as_slice()));
+        }
+
+        let mut encoded = [0; 96];
+        let mut load_slot = |offset: u64, word: &mut [u8]| -> Result<(), HostError> {
+            let params = &self.version().gas_params;
+            let cold = params.get(GasId::ColdStorageAdditionalCost);
+            gas.spend(params.get(GasId::WarmStorageReadCost))?;
+            let key = DEFAULT_ACCOUNT_KEY_SLOT + U256::from(offset);
+            let load = self.sload(&address, &key, gas.remaining() < cold)?;
+            if load.is_cold {
+                gas.spend(cold)?;
+            }
+            word.copy_from_slice(&load.value.to_be_bytes::<32>());
+            Ok(())
+        };
+        load_slot(0, &mut encoded[..32])?;
+        load_slot(1, &mut encoded[32..64])?;
+        let key_len = usize::from(encoded[20]);
+        if !(32..=64).contains(&key_len) {
+            return Err(InstrStop::Revert.into());
+        }
+        if key_len > 43 {
+            load_slot(2, &mut encoded[64..])?;
+        }
+        let verifier = Address::from_slice(&encoded[..20]);
+        Ok(self.frame_tx.as_ref().unwrap().proves_key(verifier, &encoded[21..21 + key_len]))
+    }
+
+    fn set_default_account_key(
+        &mut self,
+        address: Address,
+        verifier: Address,
+        key: &[u8],
+        gas: &mut GasTracker,
+    ) -> Result<(), HostError> {
+        let mut encoded = [0; 96];
+        encoded[..20].copy_from_slice(verifier.as_slice());
+        encoded[20] = key.len() as u8;
+        encoded[21..21 + key.len()].copy_from_slice(key);
+        let words = (21 + key.len()).div_ceil(32);
+        for (offset, word) in encoded[..words * 32].chunks_exact(32).enumerate() {
+            let slot = DEFAULT_ACCOUNT_KEY_SLOT + U256::from(offset);
+            let value = U256::from_be_slice(word);
+            let eip2200 = self.feature(EvmFeatures::EIP2200);
+            let params = &self.version().gas_params;
+            if eip2200 && gas.remaining() <= params.get(GasId::CallStipend) {
+                return Err(InstrStop::ReentrancySentryOOG.into());
+            }
+            gas.spend(params.get(GasId::SstoreStatic))?;
+            let skip_cold = gas.remaining() < params.get(GasId::ColdStorageCost);
+            let load = self.sstore(&address, &slot, &value, skip_cold)?;
+            let params = &self.version().gas_params;
+            gas.spend(params.sstore_dynamic_gas(eip2200, &load))?;
+            if self.feature(EvmFeatures::EIP8037) {
+                let charge = params.sstore_state_gas(&load);
+                gas.spend_state(charge)?;
+                let refill = params.sstore_state_gas_refill(&load);
+                gas.refill_reservoir(self.frame_sstore_gas(address, slot, charge, refill));
+            }
+            gas.record_refund(self.version().gas_params.sstore_refund(eip2200, &load));
+        }
+        Ok(())
     }
 
     fn set_default_delegate(
         &mut self,
         sender: Address,
         delegate: Address,
+        code_empty: bool,
         gas: &mut GasTracker,
     ) -> Result<(), HostError> {
         let empty = self.state.account(&sender)?.get().is_none_or(super::AccountInfo::is_empty);
@@ -433,7 +588,9 @@ impl<T: EvmTypes> Evm<'_, T> {
             gas.spend_state(params.new_account_state_gas())?;
         }
         gas.spend(params.get(GasId::SetSelfDelegate))?;
-        gas.spend_state(params.get(GasId::TxEip7702PerAuthState))?;
+        if code_empty {
+            gas.spend_state(params.get(GasId::TxEip7702PerAuthState))?;
+        }
         let code = Bytecode::new_eip7851(delegate);
         self.state.record_pending_code(sender, PendingCode { hash: code.hash_slow(), code })?;
         Ok(())
@@ -623,7 +780,7 @@ pub(super) fn can_run_pure_uninspected(code: &[u8]) -> bool {
 const fn is_pure_opcode(opcode: u8) -> bool {
     matches!(opcode,
         0x00..=0x0b | 0x10..=0x1e | 0x20 | 0x34..=0x39 | 0x3d..=0x3e
-        | 0x50..=0x53 | 0x56..=0x5b | 0x5e..=0x9f | 0xe6..=0xe8 | 0xf3 | 0xfa | 0xfd)
+        | 0x50..=0x53 | 0x56..=0x5b | 0x5e..=0x9f | 0xe6..=0xe8 | 0xf3 | 0xfa | 0xfd | 0xff)
 }
 
 #[cfg(test)]
@@ -632,12 +789,12 @@ mod tests {
     use alloy_eips::eip8141::Frame;
 
     #[test]
-    fn claims_match_full_words_and_resolve_the_encoded_zero_message() {
-        let key = B256::repeat_byte(1);
-        let hash = B256::repeat_byte(2);
+    fn claims_match_length_prefixed_bytes_and_resolve_the_encoded_zero_message() {
+        let hash = [2; 40];
         let verifier = alloy_eips::eip8141::SECP256K1_VERIFIER;
-        let mut data = key.to_vec();
-        data.extend_from_slice(&[0; 32]);
+        let mut data = alloc::vec![0; 66];
+        data[..2].copy_from_slice(&[32, 32]);
+        data[2..34].fill(1);
         let proof = Frame {
             mode: FrameMode::Proof,
             target: verifier.into(),
@@ -653,13 +810,16 @@ mod tests {
             U256::ZERO,
         );
         let verifier = U256::from_be_bytes(verifier.into_word().0);
-        let key = U256::from_be_bytes(key.0);
-        let hash = U256::from_be_bytes(hash.0);
+        let mut query = [0; 66];
+        query[..2].copy_from_slice(&[32, 32]);
+        query[2..34].fill(1);
         assert_eq!(runtime.claims.len(), 1);
-        assert_eq!(runtime.has_claim(verifier, key, hash), U256::ONE);
-        assert_eq!(runtime.has_claim(verifier, key, U256::ZERO), U256::ZERO);
-        assert_eq!(runtime.has_claim(verifier | (U256::ONE << 160), key, hash), U256::ZERO);
-        assert_eq!(runtime.has_claim(verifier, key + U256::ONE, hash), U256::ZERO);
+        assert_eq!(runtime.has_claim(verifier, &query), U256::ONE);
+        query[34..].copy_from_slice(&hash[..32]);
+        assert_eq!(runtime.has_claim(verifier, &query), U256::ONE);
+        assert_eq!(runtime.has_claim(verifier | (U256::ONE << 160), &query), U256::ZERO);
+        query[2] = 3;
+        assert_eq!(runtime.has_claim(verifier, &query), U256::ZERO);
         assert_eq!(runtime.tx_param(U256::from(11), 77), Some(U256::from(77)));
     }
 
@@ -668,10 +828,10 @@ mod tests {
         let mut tx = TxEip8141::default();
         tx.fees.max_priority_fee_per_gas = U256::from(7);
         tx.fees.max_fee = U256::MAX;
-        let runtime = FrameTransactionRuntime::new(Arc::new(tx), B256::ZERO, U256::from(19));
+        let runtime = FrameTransactionRuntime::new(Arc::new(tx), [0; 40], U256::from(19));
         assert_eq!(runtime.tx_param(U256::from(3), 0), Some(U256::from(7)));
         assert_eq!(runtime.tx_param(U256::from(4), 0), Some(U256::MAX));
-        for removed in [5, 6, 12, 13, 14, 15] {
+        for removed in [5, 6, 12, 13, 14, 15, 8] {
             assert_eq!(runtime.tx_param(U256::from(removed), 0), None);
         }
         assert_eq!(runtime.tx_param(U256::from(7), 0), Some(U256::ZERO));

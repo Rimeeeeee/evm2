@@ -4,6 +4,7 @@ use crate::{
     interpreter::{Host, InstrStop},
     utils::{WordExt, b256_to_word, read_word_padded},
 };
+use alloy_eips::eip8141::{MAX_PROOF_CLAIM_LENGTH, MIN_PROOF_CLAIM_LENGTH};
 use evm2_macros::instruction;
 
 #[instruction(dynamic_gas)]
@@ -11,8 +12,12 @@ pub fn approve(cx: _, [offset, len, scope]: [Word]) -> Result {
     let output = super::control::output_memory_range(cx.gas, cx.state, offset, len)?;
     let address = cx.state.message().destination;
     let left = cx.gas.reservoir();
-    let charge =
-        cx.state.host().approve_frame(address, *scope, left).map_err(|e| cx.state.fail(e))?;
+    let is_static = cx.state.is_static();
+    let charge = cx
+        .state
+        .host()
+        .approve_frame(address, *scope, left, is_static)
+        .map_err(|e| cx.state.fail(e))?;
     cx.gas.spend_state(charge)?;
     cx.state.set_output(output);
     Err(InstrStop::Return)
@@ -45,8 +50,16 @@ pub fn frameparam(cx: _, [index, param]: [Word]) -> Result<out> {
     *out = cx.state.host().frame_param(*index, *param).ok_or(InstrStop::OpcodeNotFound)?;
 }
 
-#[instruction]
-pub fn hasclaim(cx: _, [verifier, key, msg]: [Word]) -> Result<out> {
-    *out =
-        cx.state.host().frame_has_claim(*verifier, *key, *msg).ok_or(InstrStop::OpcodeNotFound)?;
+#[instruction(dynamic_gas)]
+pub fn hasclaim(cx: _, [verifier, offset, len]: [Word]) -> Result<out> {
+    let length = len.to_usize_saturated();
+    let range = if (MIN_PROOF_CLAIM_LENGTH..=MAX_PROOF_CLAIM_LENGTH).contains(&length) {
+        cx.gas.spend(3 * length.div_ceil(32) as u64)?;
+        super::control::output_memory_range(cx.gas, cx.state, offset, len)?
+    } else {
+        0..0
+    };
+    let (memory, host) = cx.state.0.memory_host();
+    let claim = memory.slice(range.start as usize, (range.end - range.start) as usize);
+    *out = host.frame_has_claim(*verifier, claim).ok_or(InstrStop::OpcodeNotFound)?;
 }

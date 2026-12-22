@@ -543,7 +543,7 @@ opcodes! {
     0xA2 => LOG2 => log<2> => stack_io(4, 0);
     0xA3 => LOG3 => log<3> => stack_io(5, 0);
     0xA4 => LOG4 => log<4> => stack_io(6, 0);
-    // 0xA5
+    0xA5 => VOUCH => vouch => stack_io(2, 0);
     // 0xA6
     0xA7 => SETSELFDELEGATE => setselfdelegate => stack_io(1, 0), terminating;
     // 0xA8

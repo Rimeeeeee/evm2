@@ -227,7 +227,6 @@ pub(crate) struct SectionsAnalysis {
 impl SectionsAnalysis {
     /// Process a single instruction.
     pub(crate) fn process(&mut self, bytecode: &mut Bytecode<'_>, inst: Inst) {
-        // JUMPDEST starts both gas and stack sections.
         if bytecode.inst(inst).is_reachable_jumpdest(bytecode.has_dynamic_jumps()) {
             self.save_stack_reset(bytecode, inst, false);
             self.gas.save_to_reset(bytecode, inst);

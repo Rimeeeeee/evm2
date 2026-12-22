@@ -1162,6 +1162,10 @@ impl<'a, B: Backend> FunctionCx<'a, B> {
                 let sp = self.sp_after_inputs();
                 self.call_fallible_builtin(Builtin::Tstore, &[self.ecx, sp]);
             }
+            op::VOUCH => {
+                let sp = self.sp_after_inputs();
+                self.call_fallible_builtin(Builtin::Vouch, &[self.ecx, sp]);
+            }
             op::MCOPY => {
                 let sp = self.sp_after_inputs();
                 self.call_fallible_builtin(Builtin::Mcopy, &[self.ecx, sp]);
