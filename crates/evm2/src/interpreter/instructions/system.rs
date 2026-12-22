@@ -621,12 +621,19 @@ pub fn selfdestruct(cx: _, [target]: [Word]) -> Result {
     if should_charge_topup && cx.state.feature(EvmFeatures::EIP8037) {
         cx.gas.spend_state(cx.state.gas_params().new_account_state_gas())?;
     }
-    // The revert undoes the self-destruction above.
-    if cx.state.host().selfdestruct_reverts(destination).map_err(|error| cx.state.fail(error))? {
-        return Err(InstrStop::Revert);
-    }
-    if !res.previously_destroyed {
-        cx.gas.record_refund(cx.state.gas_params().get(GasId::SelfdestructRefund) as i64);
+    if !cx.state.feature(EvmFeatures::EIP4758) {
+        // The revert undoes the self-destruction above.
+        if cx
+            .state
+            .host()
+            .selfdestruct_reverts(destination)
+            .map_err(|error| cx.state.fail(error))?
+        {
+            return Err(InstrStop::Revert);
+        }
+        if !res.previously_destroyed {
+            cx.gas.record_refund(cx.state.gas_params().get(GasId::SelfdestructRefund) as i64);
+        }
     }
     cx.state.inspect_selfdestruct(destination, &target, &res.value);
     Err(InstrStop::SelfDestruct)

@@ -133,7 +133,7 @@ use crate::{
 };
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec, vec::Vec};
 use alloy_consensus::transaction::Recovered;
-use alloy_eips::eip2718::Typed2718;
+use alloy_eips::{eip2718::Typed2718, eip8141::FrameMode};
 use alloy_primitives::{Address, B256, Bytes, Log};
 use core::ptr::NonNull;
 #[cfg(feature = "async")]
@@ -2675,7 +2675,15 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
         address: Address,
         scope: Word,
         state_left: u64,
+        is_static: bool,
     ) -> Result<u64, HostError> {
+        if is_static
+            && self.frame_tx.as_ref().is_some_and(|tx| {
+                tx.payload.frames[tx.current_frame_index].mode != FrameMode::Verify
+            })
+        {
+            return Err(InstrStop::StateChangeDuringStaticCall.into());
+        }
         self.apply_frame_approval(address, scope, state_left)
     }
 
@@ -2724,7 +2732,8 @@ impl<'a, T: EvmTypes> Host<T> for Evm<'a, T> {
             };
         let (previously_destroyed, balance, should_destroy) = {
             let account = self.state.account(contract)?;
-            let should_destroy = !features.contains(EvmFeatures::EIP6780) || account.is_created();
+            let should_destroy = !features.contains(EvmFeatures::EIP4758)
+                && (!features.contains(EvmFeatures::EIP6780) || account.is_created());
             (account.is_destructed(), account.balance(), should_destroy)
         };
 

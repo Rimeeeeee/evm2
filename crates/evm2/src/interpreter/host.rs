@@ -218,11 +218,13 @@ pub trait Host<T: EvmTypesHost> {
     }
 
     /// Atomically applies approval and returns its state-gas charge.
+    /// A static call can approve only from within a VERIFY frame.
     fn approve_frame(
         &mut self,
         _address: Address,
         _scope: Word,
         _state_left: u64,
+        _is_static: bool,
     ) -> Result<u64, HostError> {
         Err(InstrStop::OpcodeNotFound.into())
     }
@@ -318,7 +320,7 @@ pub trait Host<T: EvmTypesHost> {
         super::instructions::execute_create(self, gas, message)
     }
 
-    /// Registers the current contract for self-destruction.
+    /// Transfers the current contract's balance and applies the active fork's destruction rules.
     fn selfdestruct(
         &mut self,
         contract: &Address,

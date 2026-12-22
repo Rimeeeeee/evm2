@@ -237,7 +237,6 @@ macro_rules! builtins {
                 const HOSTINSTRUCTION: u8 = _0_0;
                 const DORETURN: u8 = RETURN;
                 const DORETURNCC: u8 = _0_0;
-                const SELFDESTRUCTGUARD: u8 = _0_0;
 
                 match self {
                     $(Self::$ident => [<$ident:upper>]),*
@@ -356,7 +355,6 @@ builtins! {
     SelfDestruct   = #[NoReturn] __revmc_builtin_selfdestruct(@[ecx] ptr, @[sp] ptr) None,
     SetSelfDelegate    = __revmc_builtin_setselfdelegate(@[ecx] ptr, @[sp] ptr) None,
     Vouch              = __revmc_builtin_vouch(@[ecx] ptr, @[sp] ptr) None,
-    SelfDestructGuard  = __revmc_builtin_selfdestruct_guard(@[ecx] ptr) None,
 }
 
 impl Builtin {

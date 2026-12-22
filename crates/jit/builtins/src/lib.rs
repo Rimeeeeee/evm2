@@ -1031,17 +1031,6 @@ pub unsafe fn __revmc_builtin_setselfdelegate<T: EvmTypesHost>(
 }
 
 #[inline]
-pub unsafe fn __revmc_builtin_selfdestruct_guard<T: EvmTypesHost>(
-    ecx: &mut EvmContext<'_, '_, '_, T>,
-) -> BuiltinResult {
-    if ecx.host().frame_transaction_active() {
-        ecx.interpreter_mut().set_output(0..0);
-        return Err(InstrStop::Revert.into());
-    }
-    Ok(())
-}
-
-#[inline]
 pub unsafe fn __revmc_builtin_selfdestruct<T: EvmTypesHost>(
     ecx: &mut EvmContext<'_, '_, '_, T>,
     target: &mut EvmWord,
@@ -1071,17 +1060,18 @@ pub unsafe fn __revmc_builtin_selfdestruct<T: EvmTypesHost>(
         ecx.gas.spend_state(ecx.gas_params().new_account_state_gas())?;
     }
 
-    // The revert undoes the self-destruction above.
-    if ecx
-        .host()
-        .selfdestruct_reverts(address)
-        .map_err(|error| ecx.interpreter_mut().fail(error))?
-    {
-        return Err(InstrStop::Revert.into());
-    }
-
-    if !res.previously_destroyed {
-        ecx.gas.record_refund(ecx.gas_params().get(GasId::SelfdestructRefund) as i64);
+    if !ecx.enables(EvmFeatures::EIP4758) {
+        // The revert undoes the self-destruction above.
+        if ecx
+            .host()
+            .selfdestruct_reverts(address)
+            .map_err(|error| ecx.interpreter_mut().fail(error))?
+        {
+            return Err(InstrStop::Revert.into());
+        }
+        if !res.previously_destroyed {
+            ecx.gas.record_refund(ecx.gas_params().get(GasId::SelfdestructRefund) as i64);
+        }
     }
 
     Err(InstrStop::SelfDestruct.into())
@@ -1172,7 +1162,6 @@ mod abi {
         __revmc_builtin_do_return(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 2], result: InstrStop) -> BuiltinResult;
         __revmc_builtin_do_return_cc(ecx: &mut EvmContext<'_, '_, '_, T>, offset: u64, len: u64, result: InstrStop) -> BuiltinResult;
         __revmc_builtin_selfdestruct(ecx: &mut EvmContext<'_, '_, '_, T>, target: &mut EvmWord) -> BuiltinResult;
-        __revmc_builtin_selfdestruct_guard(ecx: &mut EvmContext<'_, '_, '_, T>) -> BuiltinResult;
         __revmc_builtin_setselfdelegate(ecx: &mut EvmContext<'_, '_, '_, T>, source: &mut EvmWord) -> BuiltinResult;
         __revmc_builtin_approve(ecx: &mut EvmContext<'_, '_, '_, T>, sp: &mut [EvmWord; 3]) -> BuiltinResult;
         __revmc_builtin_txparam(ecx: &mut EvmContext<'_, '_, '_, T>, param: &mut EvmWord) -> BuiltinResult;

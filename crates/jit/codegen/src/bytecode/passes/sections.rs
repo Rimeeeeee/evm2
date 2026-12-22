@@ -1,6 +1,6 @@
 use crate::bytecode::{Bytecode, Inst, InstFlags};
 use core::{fmt, ops::Range};
-use evm2::{SpecId, interpreter::op};
+use evm2::interpreter::op;
 use smallvec::SmallVec;
 
 /// A gas section tracks the total base gas cost of a sequence of instructions.
@@ -227,12 +227,7 @@ pub(crate) struct SectionsAnalysis {
 impl SectionsAnalysis {
     /// Process a single instruction.
     pub(crate) fn process(&mut self, bytecode: &mut Bytecode<'_>, inst: Inst) {
-        // A frame transaction can revert at SELFDESTRUCT before its own gas or stack checks.
-        let guarded_selfdestruct = bytecode.spec_id.enables(SpecId::BOGOTA)
-            && bytecode.inst(inst).opcode == op::SELFDESTRUCT;
-        if guarded_selfdestruct
-            || bytecode.inst(inst).is_reachable_jumpdest(bytecode.has_dynamic_jumps())
-        {
+        if bytecode.inst(inst).is_reachable_jumpdest(bytecode.has_dynamic_jumps()) {
             self.save_stack_reset(bytecode, inst, false);
             self.gas.save_to_reset(bytecode, inst);
         }

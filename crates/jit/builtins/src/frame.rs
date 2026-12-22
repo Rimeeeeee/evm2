@@ -14,9 +14,10 @@ pub unsafe fn __revmc_builtin_approve<T: EvmTypesHost>(
     let output = output_memory_range(ecx, offset, len)?;
     let address = ecx.message().destination;
     let left = ecx.gas.reservoir();
+    let is_static = ecx.is_static();
     let charge = ecx
         .host()
-        .approve_frame(address, scope.to_u256(), left)
+        .approve_frame(address, scope.to_u256(), left, is_static)
         .map_err(|e| ecx.interpreter_mut().fail(e))?;
     ecx.gas.spend_state(charge)?;
     ecx.interpreter_mut().set_output(output);

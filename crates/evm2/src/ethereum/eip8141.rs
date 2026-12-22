@@ -1,6 +1,6 @@
 //! Frame transaction preparation and execution.
 
-use super::{validate_block_gas_limit, validate_chain_id};
+use super::{validate_block_gas_limit, validate_chain_id, validate_tx_gas_limit_cap};
 use crate::{
     Evm, EvmFeatures, EvmTypes, HostError, TxResult, TxResultExt, Version,
     bytecode::Bytecode,
@@ -185,6 +185,9 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
         return Err(HandlerError::UnsupportedTransactionType(6));
     }
     // Check fees, blobs, nonces and gas limits before frame structure and signatures.
+    if !tx.fees.fits_u128() {
+        return Err(invalid(FrameTransactionError::FeeOverflow));
+    }
     let gas = match req.frame_gas {
         Some(reservation) if reservation.tx == tx => reservation.gas,
         _ => FrameGas::calculate(tx, host.version())
@@ -237,12 +240,11 @@ fn prepare_impl<T: EvmTypes, H: TxHandlerHooks<T>>(
             cap: host.version().tx_gas_limit_cap,
         });
     }
+    validate_tx_gas_limit_cap(host.version(), gas.maximum)?;
     validate_block_gas_limit(host.version(), gas.execution.max(gas.state), host.block.gas_limit)?;
     validate_structure(tx)?;
-    // The requested tip product can exceed U256 even when the signed budget is valid.
-    // Saturating before the minimum preserves the arbitrary-precision result.
-    let max_priority_fee =
-        tx.fees.max_priority_fee_per_gas.saturating_mul(max_gas).min(budget_left);
+    // A 128-bit priority fee times a u64 gas reservation fits in U256.
+    let max_priority_fee = (tx.fees.max_priority_fee_per_gas * max_gas).min(budget_left);
     let max_cost = required_max_fee + max_priority_fee;
     let gas_price = (max_cost - blob_charge) / max_gas;
     let signature_hash = tx.signing_hash_40();
@@ -757,7 +759,7 @@ fn execute_frame<T: EvmTypes>(
             && (!code.is_ecdsa_disabled() || host.feature(EvmFeatures::EIP7851))
             && let Some(delegate) = code.eip7702_address()
         {
-            if delegate == DEFAULT_ACCOUNT {
+            if delegate == DEFAULT_ACCOUNT && code.is_ecdsa_disabled() {
                 code = Bytecode::default();
             } else {
                 gas.spend(warm)?;

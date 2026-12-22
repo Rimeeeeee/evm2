@@ -477,7 +477,7 @@ fn aggregate_fee_signature_hash_preserves_full_width_budget_and_priority() {
 }
 
 #[test]
-fn preparation_uses_the_active_execution_cap() {
+fn preparation_uses_the_active_frame_gas_caps() {
     let mut evm = evm(&[], &[]);
     let mut version = *evm.version();
     version.tx_gas_limit_cap = 40_000_000;
@@ -485,8 +485,19 @@ fn preparation_uses_the_active_execution_cap() {
     evm.set_block(BlockEnvExt { gas_limit: U256::from(50_000_000), ..*evm.block() });
     let mut verify = frame(FrameMode::Verify, SENDER);
     verify.limits.execution = 20_000_000;
-    let tx = recovered(payload(vec![verify]));
+    let tx = payload(vec![verify]);
+    let gas_limit = FrameGas::calculate(&tx, &version).unwrap().maximum;
+    let tx = recovered(tx);
+    version.tx_total_gas_cap = gas_limit;
+    set_version(&mut evm, version);
     assert!(evm.transact(&tx).unwrap().discard().status);
+
+    version.tx_total_gas_cap -= 1;
+    set_version(&mut evm, version);
+    assert_eq!(
+        evm.transact(&tx).err(),
+        Some(HandlerError::TxGasLimitGreaterThanCap { gas_limit, cap: version.tx_total_gas_cap }),
+    );
 }
 
 #[test]
@@ -700,7 +711,7 @@ fn elided_witness_hash_and_intrinsic_commit_to_length_instead_of_contents() {
 }
 
 #[test]
-fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowing_tips() {
+fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_capped_tips() {
     let beneficiary = Address::with_last_byte(0xd0);
     for blobs in [false, true] {
         for kind in ["full", "partial", "required", "capped"] {
@@ -729,7 +740,7 @@ fn aggregate_fee_escrow_settlement_and_gasprice_cover_full_partial_and_overflowi
                 "full" => (U256::from(11), max_gas * U256::from(11) + U256::from(99), 18),
                 "partial" => (U256::from(11), max_gas * U256::from(3) + U256::ONE, 10),
                 "required" => (U256::from(11), U256::ZERO, 7),
-                _ => (U256::MAX, U256::from(17), 7),
+                _ => (alloy_eips::eip8141::MAX_FRAME_FEE, U256::from(17), 7),
             };
             tx.fees.max_fee = required + headroom;
             tx.fees.max_priority_fee_per_gas = requested_tip;
@@ -1169,13 +1180,13 @@ fn gas_reservations_accept_the_u64_boundary_and_reject_one_more() {
     let mut version = Version::new(SpecId::BOGOTA);
     version.gas_params.set(GasId::TxTokenCost, 0);
     version.gas_params.set(GasId::TxFloorCostPerToken, 0);
-    for execution in [0, 7, u64::MAX - 9_475] {
+    for execution in [0, 7, u64::MAX - 12_475] {
         let mut tx = payload(vec![frame(FrameMode::Verify, SENDER)]);
         tx.frames[0].limits.execution = execution;
-        tx.frames[0].limits.state = u64::MAX - 9_475 - execution;
+        tx.frames[0].limits.state = u64::MAX - 12_475 - execution;
         let gas = FrameGas::calculate(&tx, &version).unwrap();
-        assert_eq!(gas.intrinsic, 9_475);
-        assert_eq!(gas.execution, 9_475 + execution);
+        assert_eq!(gas.intrinsic, 12_475);
+        assert_eq!(gas.execution, 12_475 + execution);
         assert_eq!(gas.maximum, u64::MAX);
         for state in [false, true] {
             let mut overflow = tx.clone();
@@ -1226,8 +1237,8 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     // Standard calldata uses byte weights; the floor prices all 33 encoded frame bytes.
-    assert_eq!(gas.intrinsic, 9_523);
-    assert_eq!(gas.floor, 9_000 + 33 * 5 * 11);
+    assert_eq!(gas.intrinsic, 12_523);
+    assert_eq!(gas.floor, 12_000 + 33 * 5 * 11);
     assert_eq!(gas.maximum, gas.floor);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;
@@ -1240,7 +1251,7 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
         );
         overflow.gas_params.set(GasId::TxTokenCost, 0);
         overflow.gas_params.set(GasId::TxFloorCostPerToken, 0);
-        assert_eq!(FrameGas::calculate(&tx, &overflow).unwrap().maximum, 9_475);
+        assert_eq!(FrameGas::calculate(&tx, &overflow).unwrap().maximum, 12_475);
     }
 }
 

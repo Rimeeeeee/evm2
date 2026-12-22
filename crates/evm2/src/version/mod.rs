@@ -993,6 +993,7 @@ evm_versions! {
             EIP8141,
             EIP7851,
             EIP8151,
+            EIP4758,
         ],
         ops: [
             APPROVE: ZERO,

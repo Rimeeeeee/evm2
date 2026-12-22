@@ -460,13 +460,13 @@ fn assert_native_case(case: &Case, result: &Outcome) {
     for byte in bytes {
         tokens += if *byte == 0 { 1 } else { 4 };
     }
-    let base = 9_000
+    let base = 12_000
         + 475 * case.tx.frames.len() as u64
         + 6_000 * u64::from(!case.tx.frames.iter().all(|frame| frame.value.is_zero()));
     let intrinsic = base + 4 * tokens;
     let encoded_bytes =
         case.tx.frames.iter().map(|frame| alloy_rlp::encode(frame).len() as u64).sum::<u64>();
-    let floor = 9_000 + 64 * encoded_bytes;
+    let floor = 12_000 + 64 * encoded_bytes;
     let expected_state = state.iter().sum::<u64>();
     let expected_execution = intrinsic + executions.iter().sum::<u64>();
     let expected_spent = expected_execution + expected_state;
@@ -1208,22 +1208,36 @@ mod extensions {
 }
 
 #[test]
-fn selfdestruct_reverts_a_frame_without_reading_the_stack_or_charging_gas() {
-    let execute = |opcode| {
-        let db = common::database([(SENDER, APPROVE_BOTH), (BODY, &[opcode])]);
-        let mut evm = common::evm(db);
-        let tx = common::recovered(common::payload(vec![
-            frame(FrameMode::Verify, SENDER),
-            frame(FrameMode::Sender, BODY),
-        ]));
-        evm.transact(&tx).unwrap().commit().frame.unwrap()
-    };
+fn sendall_requires_a_beneficiary_and_preserves_the_sending_account() {
+    use evm2::interpreter::op;
 
-    let stopped = execute(evm2::interpreter::op::STOP);
-    let reverted = execute(evm2::interpreter::op::SELFDESTRUCT);
-    assert_eq!(reverted.stops[1], InstrStop::Revert);
-    assert!(reverted.outputs[1].is_empty());
-    assert_eq!(reverted.receipts[1].gas_used, stopped.receipts[1].gas_used);
+    let tx = common::recovered(common::payload(vec![
+        frame(FrameMode::Verify, SENDER),
+        frame(FrameMode::Sender, BODY),
+    ]));
+    let db = common::database([(SENDER, APPROVE_BOTH), (BODY, &[op::SELFDESTRUCT])]);
+    let mut evm = common::evm(db);
+    let outcome = evm.transact(&tx).unwrap().discard().frame.unwrap();
+    assert_eq!(outcome.stops[1], InstrStop::StackUnderflow);
+
+    let mut code = vec![op::PUSH20];
+    code.extend_from_slice(OTHER.as_slice());
+    code.extend_from_slice(&[op::SELFDESTRUCT, op::INVALID]);
+    let mut db = common::database([(SENDER, APPROVE_BOTH)]);
+    db.insert_account_info(&BODY, common::account(&code).with_nonce(1));
+    let mut evm = common::evm(db);
+    let outcome = evm.transact(&tx).unwrap().commit().frame.unwrap();
+    assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
+    assert_eq!(outcome.receipts[1].gas_used.execution, 3_000 + 3 + 5_000 + 3_000 + 9_000);
+    assert_eq!(
+        outcome.receipts[1].gas_used.state,
+        evm.version().gas_params.new_account_state_gas(),
+    );
+    assert_eq!(evm.state_mut().account(&OTHER).unwrap().balance(), U256::from(1_000_000_000));
+    let mut sender = evm.state_mut().account(&BODY).unwrap();
+    assert_eq!(sender.balance(), U256::ZERO);
+    assert_eq!(sender.nonce(), 1);
+    assert_eq!(sender.load_code().unwrap().original_byte_slice(), code);
 }
 
 #[test]

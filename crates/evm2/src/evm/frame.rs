@@ -18,7 +18,7 @@ use alloy_eips::{
     eip8141::{
         DEFAULT_ACCOUNT, DEFAULT_ACCOUNT_KEY_SLOT, FrameMode, FrameStatus, MAX_PROOF_CLAIM_LENGTH,
         ProofClaim, SECP256K1_VERIFIER, SET_DELEGATE_DATA_LENGTH, SET_DELEGATE_SELECTOR,
-        SET_KEY_SELECTOR,
+        SET_KEY_SELECTOR, VOUCH_DATA_LENGTH, VOUCH_SELECTOR,
     },
 };
 use alloy_primitives::{
@@ -416,11 +416,12 @@ impl<T: EvmTypes> Evm<'_, T> {
         let frame = &rt.payload.frames[rt.current_frame_index];
         let scope = frame.flags & 3;
         let verify = frame.mode == FrameMode::Verify;
-        let migration = frame.mode == FrameMode::Sender
+        let sender_operation = frame.mode == FrameMode::Sender
             && destination == rt.payload.sender
             && (frame.data.starts_with(&SET_DELEGATE_SELECTOR)
-                || frame.data.starts_with(&SET_KEY_SELECTOR));
-        if !verify && !migration {
+                || frame.data.starts_with(&SET_KEY_SELECTOR)
+                || frame.data.starts_with(&VOUCH_SELECTOR));
+        if !verify && !sender_operation {
             return Ok(None);
         }
         let input = frame.data.clone();
@@ -430,10 +431,10 @@ impl<T: EvmTypes> Evm<'_, T> {
             false
         } else {
             let code = account.load_code()?;
-            if code.eip7702_address() != Some(DEFAULT_ACCOUNT) {
+            if !code.is_ecdsa_disabled() || code.eip7702_address() != Some(DEFAULT_ACCOUNT) {
                 return Ok(None);
             }
-            code.is_ecdsa_disabled()
+            true
         };
         drop(account);
 
@@ -442,20 +443,24 @@ impl<T: EvmTypes> Evm<'_, T> {
             if verify && (scope == 0 || !input.is_empty()) {
                 return Err(InstrStop::Revert.into());
             }
+            let vouch = input.starts_with(&VOUCH_SELECTOR);
+            if vouch && input.len() != VOUCH_DATA_LENGTH {
+                return Err(InstrStop::Revert.into());
+            }
             let (delegate, new_key) = if input.starts_with(&SET_DELEGATE_SELECTOR) {
                 if input.len() != SET_DELEGATE_DATA_LENGTH {
                     return Err(InstrStop::Revert.into());
                 }
-                let delegate = Address::from_slice(&input[4..]);
+                let delegate = Address::from_slice(&input[SET_DELEGATE_SELECTOR.len()..]);
                 if delegate.is_zero() || delegate == DEFAULT_ACCOUNT {
                     return Err(InstrStop::Revert.into());
                 }
                 (Some(delegate), None)
             } else if input.starts_with(&SET_KEY_SELECTOR) {
-                if !(56..=88).contains(&input.len()) {
+                if !(53..=85).contains(&input.len()) {
                     return Err(InstrStop::Revert.into());
                 }
-                (None, Some((Address::from_slice(&input[4..24]), &input[24..])))
+                (None, Some((Address::from_slice(&input[1..21]), &input[21..])))
             } else {
                 (None, None)
             };
@@ -473,6 +478,11 @@ impl<T: EvmTypes> Evm<'_, T> {
                     self.set_default_delegate(destination, DEFAULT_ACCOUNT, code_empty, &mut gas)?;
                 }
                 self.set_default_account_key(destination, verifier, key, &mut gas)?;
+            } else if vouch {
+                gas.spend(u64::from(self.execution_config.opcode_config().static_gas(op::VOUCH)))?;
+                let key = U256::from_be_slice(&input[1..33]);
+                let enabled = input[33..].iter().any(|byte| *byte != 0);
+                self.state.set_vouch(&destination, &key, enabled);
             } else {
                 let charge =
                     self.apply_frame_approval(destination, U256::from(scope), gas.reservoir())?;

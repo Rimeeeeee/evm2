@@ -2,7 +2,7 @@ use super::{DynInspector, InspectMode, NoInspector, inc_pc, run_state};
 use crate::{
     EvmConfig, EvmTypesHost, OpcodeSet,
     interpreter::{
-        Host, InstrStop, Interpreter, InterpreterState, Pc, RawStack, Result, StackMut, op,
+        InstrStop, Interpreter, InterpreterState, Pc, RawStack, Result, StackMut,
         private::InstructionFlags,
     },
 };
@@ -118,13 +118,7 @@ fn dispatch_inner<T: EvmTypesHost, C: EvmConfig<T>, G: DispatchGas>(
     let dynamic_gas = instruction.flags.contains(InstructionFlags::DYNAMIC_GAS);
     let hooked = instruction.flags.contains(InstructionFlags::HOOKED);
     let r;
-    let pre_step = if op == op::SELFDESTRUCT && state.host().frame_transaction_active() {
-        state.set_output(0..0);
-        Err(InstrStop::Revert)
-    } else {
-        gas.pre_step::<T, C>(state, op)
-    };
-    match pre_step {
+    match gas.pre_step::<T, C>(state, op) {
         Ok(()) => {
             gas.sync_before_exec(state, dynamic_gas);
             if hooked {
