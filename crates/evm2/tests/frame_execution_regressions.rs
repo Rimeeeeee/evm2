@@ -291,7 +291,7 @@ fn additional_cases() -> Vec<Case> {
         0x51, 0x61, 0xc3, 0x50, 0xf1, 0x50, 0x00,
     ]);
     cases.push(base_case(
-        "created_account_rejects_selfdestruct",
+        "created_account_survives_sendall",
         &sendall,
         &[],
         vec![frame(FrameMode::Sender, BODY)],
@@ -416,9 +416,9 @@ fn assert_native_case(case: &Case, result: &Outcome) {
             created,
             Account { nonce: 1, code_hash: alloy_primitives::keccak256([0]), ..Default::default() },
         );
-    } else if name == "created_account_rejects_selfdestruct" {
-        // The inner call reverts at SELFDESTRUCT and the created account survives.
-        executions[1] = 15_170 + gp.keccak256_word_cost(2);
+    } else if name == "created_account_survives_sendall" {
+        // The beneficiary is warm, so SENDALL charges only its base cost.
+        executions[1] = 20_170 + gp.keccak256_word_cost(2);
         state[1] = gp.create_state_gas() + gp.code_deposit_state_gas(2);
         accounts.get_mut(&BODY).unwrap().nonce = 1;
         accounts.insert(

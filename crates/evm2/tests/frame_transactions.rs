@@ -291,7 +291,7 @@ fn default_account_migration_checks_input_budgets_and_atomic_initialization() {
                     data.pop();
                 }
                 "long" => data.push(0),
-                "other" => data[0] ^= 1,
+                "other" => data[0] = 0xff,
                 _ => {}
             }
             let mut migrate = frame(FrameMode::Sender, sender);
