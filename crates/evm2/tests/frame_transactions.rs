@@ -1300,3 +1300,56 @@ fn reserved_frame_opcodes_are_undefined() {
         assert_eq!(result.frame.unwrap().stops[1], InstrStop::OpcodeNotFound);
     }
 }
+
+#[rstest::rstest]
+fn payment_approval_checks_balance_before_nonce_overflow(
+    #[values(0, 1_000_000_000)] sender_balance: u64,
+) {
+    // Empty calldata approves execution; nonempty calldata creates, then approves payment.
+    let sender_code = &[
+        0x36, 0x60, 9, 0x57, 0x60, 2, 0x5f, 0x5f, 0xaa, 0x5b, 0x5f, 0x5f, 0x5f, 0xf0, 0x50, 0x60,
+        1, 0x5f, 0x5f, 0xaa,
+    ];
+    let payer_code = &[0x60, 1, 0x5f, 0x5f, 0xaa];
+    let mut db =
+        common::database([(SENDER, sender_code.as_slice()), (OTHER, payer_code.as_slice())]);
+    db.insert_account_info(
+        &SENDER,
+        common::account(sender_code)
+            .with_balance(U256::from(sender_balance))
+            .with_nonce(u64::MAX - 1),
+    );
+    let mut evm = common::evm(db);
+    let mut execution = frame(FrameMode::Verify, SENDER);
+    execution.flags = 2;
+    let mut payment = frame(FrameMode::Sender, SENDER);
+    payment.flags = 1;
+    payment.data = Bytes::from_static(&[1]);
+    let execution_limit = payment.limits.execution;
+    let mut payer = frame(FrameMode::Verify, OTHER);
+    payer.flags = 1;
+    let mut tx = payload(vec![execution, payment, payer]);
+    tx.nonce = u64::MAX - 1;
+    tx.fees.max_fee = U256::from(10_000_000);
+    tx.fees.max_priority_fee_per_gas = U256::ONE;
+    let result = evm.transact(&recovered(tx)).unwrap().commit();
+    let outcome = result.frame.as_ref().unwrap();
+    assert_eq!(outcome.payer, OTHER);
+    assert_eq!(outcome.receipts[0].status, FrameStatus::Success);
+    assert_eq!(outcome.receipts[1].status, FrameStatus::Failure);
+    assert_eq!(outcome.receipts[2].status, FrameStatus::Success);
+    if sender_balance == 0 {
+        assert_eq!(outcome.stops[1], InstrStop::Revert);
+        assert!(outcome.receipts[1].gas_used.execution < execution_limit);
+    } else {
+        assert_eq!(outcome.stops[1], InstrStop::OutOfGas);
+        assert_eq!(outcome.receipts[1].gas_used.execution, execution_limit);
+    }
+    assert_eq!(outcome.receipts[1].gas_used.state, 0);
+    assert_eq!(evm.state_mut().account(&SENDER).unwrap().nonce(), u64::MAX);
+    assert_eq!(evm.state_mut().account(&SENDER).unwrap().balance(), U256::from(sender_balance));
+    assert_eq!(
+        evm.state_mut().account(&OTHER).unwrap().balance(),
+        U256::from(1_000_000_000 - result.tx_gas_used()),
+    );
+}
