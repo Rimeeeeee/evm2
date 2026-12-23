@@ -357,6 +357,10 @@ impl<T: EvmTypes> Evm<'_, T> {
         let mut charged = 0u64;
         let mut precharge = old.gas_pre_charge;
         if payment {
+            let balance = self.state.account(&address)?.balance();
+            if self.feature(EvmFeatures::BALANCE_CHECK) && balance < maximum {
+                return Err(InstrStop::Revert.into());
+            }
             let empty = {
                 let account = self.state.account(&sender)?;
                 if account.nonce() == u64::MAX {
@@ -366,10 +370,6 @@ impl<T: EvmTypes> Evm<'_, T> {
             };
             if empty {
                 charged = self.version().gas_params.new_account_state_gas();
-            }
-            let balance = self.state.account(&address)?.balance();
-            if self.feature(EvmFeatures::BALANCE_CHECK) && balance < maximum {
-                return Err(InstrStop::Revert.into());
             }
             if charged > state_left {
                 return Err(InstrStop::OutOfGas.into());
