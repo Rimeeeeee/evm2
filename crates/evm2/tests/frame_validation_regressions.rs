@@ -3,7 +3,9 @@
 mod common;
 
 use alloy_consensus::TxEip8141;
-use alloy_eips::eip8141::{EXPIRY_DATA_LENGTH, EXPIRY_VERIFIER, Frame, FrameLimits, FrameMode};
+use alloy_eips::eip8141::{
+    EXPIRY_DATA_LENGTH, EXPIRY_VERIFIER, Frame, FrameLimits, FrameMode, MAX_FRAME_FEE,
+};
 use alloy_primitives::{Address, B256, U256};
 use common::{BODY, FailingDatabase, SENDER, recovered};
 use evm2::{
@@ -272,6 +274,16 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
     let gas = FrameGas::calculate(&payload(), &version).unwrap();
     let cases: &[Case] = &[
         (
+            "maximum fee overflow",
+            |tx, _, _| tx.fees.max_fee = MAX_FRAME_FEE + U256::ONE,
+            invalid(FrameTransactionError::FeeOverflow),
+        ),
+        (
+            "priority fee overflow",
+            |tx, _, _| tx.fees.max_priority_fee_per_gas = MAX_FRAME_FEE + U256::ONE,
+            invalid(FrameTransactionError::FeeOverflow),
+        ),
+        (
             "active execution cap",
             |tx, version, _| {
                 version.tx_gas_limit_cap = FrameGas::calculate(tx, version).unwrap().execution - 1;
@@ -302,7 +314,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
             "blob count",
             |tx, version, _| {
                 tx.blob_versioned_hashes = vec![blob_hash(); version.max_blobs_per_tx + 1];
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FRAME_FEE;
             },
             HandlerError::TooManyBlobs {
                 have: version.max_blobs_per_tx + 1,
@@ -313,7 +325,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
             "blob version",
             |tx, _, _| {
                 tx.blob_versioned_hashes.push(B256::ZERO);
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FRAME_FEE;
             },
             HandlerError::BlobVersionNotSupported,
         ),
@@ -332,7 +344,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
         (
             "base-fee charge overflow",
             |tx, _, block| {
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FRAME_FEE;
                 block.basefee = U256::MAX;
             },
             invalid(FrameTransactionError::BaseFeeOverflow),
@@ -341,7 +353,7 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
             "blob charge overflow",
             |tx, _, block| {
                 tx.blob_versioned_hashes.push(blob_hash());
-                tx.fees.max_fee = U256::MAX;
+                tx.fees.max_fee = MAX_FRAME_FEE;
                 block.blob_basefee = U256::MAX;
             },
             invalid(FrameTransactionError::BaseFeeOverflow),
@@ -357,17 +369,24 @@ fn resource_fee_and_blob_validation_precedes_database_reads() {
 }
 
 #[test]
-fn frame_transaction_state_gas_is_not_subject_to_the_legacy_total_cap() {
+fn frame_transaction_state_gas_respects_total_and_execution_caps() {
     let version = Version::new(SpecId::BOGOTA);
     let (cap, execution_cap) = version.tx_gas_caps();
     let mut tx = payload();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
     assert!(gas.execution < execution_cap);
-    tx.frames[1].limits.state += cap + 1 - gas.maximum;
+    tx.frames[1].limits.state += cap - gas.maximum;
     let block = BlockEnvExt { gas_limit: U256::from(cap + 1), ..Default::default() };
     let (mut evm, reads) = evm(version, block);
     assert!(matches!(evm.validate_tx(&recovered(tx.clone())), Err(HandlerError::Database(_))));
     assert_eq!(reads.load(Ordering::Relaxed), 1);
+    tx.frames[1].limits.state += 1;
+    assert_eq!(
+        evm.validate_tx(&recovered(tx.clone())),
+        Err(HandlerError::TxGasLimitGreaterThanCap { gas_limit: cap + 1, cap })
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    tx.frames[1].limits.state = 0;
     tx.frames[1].limits.execution += execution_cap - gas.execution + 1;
     assert_eq!(
         evm.validate_tx(&recovered(tx)),
@@ -491,10 +510,12 @@ fn valid_structure_boundaries_reach_database_validation() {
         ("constrained expiry", |tx, _| tx.frames.push(valid_expiry())),
         ("maximum blob count", |tx, version| {
             tx.blob_versioned_hashes = vec![blob_hash(); version.max_blobs_per_tx];
-            tx.fees.max_fee = U256::MAX;
+            tx.fees.max_fee = MAX_FRAME_FEE;
         }),
-        ("maximum aggregate budget", |tx, _| tx.fees.max_fee = U256::MAX),
-        ("maximum priority with zero budget", |tx, _| tx.fees.max_priority_fee_per_gas = U256::MAX),
+        ("maximum aggregate budget", |tx, _| tx.fees.max_fee = MAX_FRAME_FEE),
+        ("maximum priority with zero budget", |tx, _| {
+            tx.fees.max_priority_fee_per_gas = MAX_FRAME_FEE
+        }),
     ];
     for (name, prepare) in cases {
         let mut tx = payload();
@@ -571,7 +592,7 @@ fn frame_environment_errors_follow_validation_order() {
 
     let mut tx = payload();
     tx.blob_versioned_hashes = vec![B256::ZERO; version.max_blobs_per_tx + 1];
-    tx.fees.max_fee = U256::MAX;
+    tx.fees.max_fee = MAX_FRAME_FEE;
     tx.nonce = u64::MAX;
     tx.frames[1].flags = 0x80;
     assert_static_error(
