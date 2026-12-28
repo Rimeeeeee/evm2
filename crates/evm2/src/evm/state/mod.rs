@@ -16,7 +16,7 @@ pub use account::{AccountFlags, AccountHandle, AccountInfo};
 pub use block::BlockStateAccumulator;
 #[cfg(feature = "account-ext")]
 pub use extension::AccountExtension;
-pub use journal::{JournalEntry, StateCheckpoint};
+pub use journal::{JournalEntry, PendingCode, StateCheckpoint};
 pub use pending::{PendingState, TxStateChanges};
 pub use storage::{StorageHandle, StorageOverlay, StorageSlot, StorageSlotHandle};
 pub use stream::{
@@ -58,6 +58,8 @@ pub struct State<'a> {
     storage_pool: storage_pool::StoragePool,
     /// Transaction-scoped EIP-1153 transient storage keyed by account address and slot.
     transient_storage: StorageKeyMap<Word>,
+    /// Pending delegations invisible until their successful outermost frame completes.
+    pending_code: AddressMap<PendingCode>,
     /// Inner state.
     inner: StateInner<'a>,
 }
@@ -70,6 +72,7 @@ pub struct State<'a> {
 pub struct StateSnapshot {
     accounts: AddressMap<Account>,
     transient_storage: StorageKeyMap<Word>,
+    pending_code: AddressMap<PendingCode>,
     cache: Cache,
     bal_context: BalContext,
     prewarm_set: PrewarmSet,
@@ -86,6 +89,7 @@ impl StateSnapshot {
             accounts: self.accounts,
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: self.transient_storage,
+            pending_code: self.pending_code,
             inner: StateInner {
                 database: CacheDB {
                     cache: self.cache,
@@ -116,6 +120,7 @@ impl State<'_> {
         StateSnapshot {
             accounts: self.accounts.clone(),
             transient_storage: self.transient_storage.clone(),
+            pending_code: self.pending_code.clone(),
             cache: self.database.cache.clone(),
             bal_context: self.database.bal_context.clone(),
             prewarm_set: self.prewarm_set.clone(),
@@ -149,6 +154,7 @@ impl State<'_> {
             accounts: AddressMap::default(),
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: StorageKeyMap::default(),
+            pending_code: AddressMap::default(),
             inner: StateInner {
                 database,
                 journal: Vec::new(),
@@ -245,6 +251,7 @@ impl<'a> State<'a> {
             accounts: AddressMap::default(),
             storage_pool: storage_pool::StoragePool::default(),
             transient_storage: StorageKeyMap::default(),
+            pending_code: AddressMap::default(),
             inner: StateInner {
                 database: CacheDB::new(initial),
                 journal: Vec::new(),
@@ -349,7 +356,7 @@ impl<'a> State<'a> {
     /// Once enabled, every committed transaction is folded into the builder at the current block
     /// access index. Bump the index once per transaction with [`Self::bump_bal_index`]. The BAL
     /// state lives in the accepted-overlay [`CacheDB`]'s
-    /// [`BalContext`](crate::evm::BalContext).
+    /// [`BalContext`].
     #[inline]
     pub fn enable_bal_builder(&mut self) {
         self.inner.database.bal_context.enable_bal_builder();
@@ -577,6 +584,16 @@ impl<'a> State<'a> {
         self.inner.prewarm_set.warm(address);
     }
 
+    /// Checks account warmth without loading the account or recording a BAL access.
+    #[inline]
+    pub(crate) fn is_account_warm(&self, address: &Address) -> bool {
+        self.inner.prewarm_set.is_warm(address)
+            || self
+                .accounts
+                .get(address)
+                .is_some_and(|account| account.flags.contains(AccountFlags::WARM))
+    }
+
     /// Marks an address and a set of storage slots as warm in the pre-warmed set. See
     /// [`PrewarmSet::warm_storage`].
     #[inline]
@@ -605,10 +622,89 @@ impl<'a> State<'a> {
         }
         clear_bounded(accounts);
         clear_bounded(transient_storage);
+        clear_bounded(&mut self.pending_code);
         prewarm_set.clear();
         journal.clear();
         logs.clear();
         *uncollected_logs = 0;
+    }
+
+    /// Discards transient storage at a top-level frame boundary without finalizing the transaction.
+    pub fn clear_transient_storage(&mut self) {
+        self.transient_storage.clear();
+    }
+
+    /// Replaces an account's pending delegation with normal call-frame rollback semantics.
+    pub(crate) fn record_pending_code(
+        &mut self,
+        address: Address,
+        code: PendingCode,
+    ) -> DbResult<bool> {
+        let previous_hash = match self.pending_code.get(&address) {
+            Some(previous) => previous.hash,
+            None => self.account(&address)?.code_hash(),
+        };
+        if previous_hash == code.hash {
+            return Ok(false);
+        }
+        let previous = self.pending_code.insert(address, code);
+        self.inner.push_journal(|| JournalEntry::PendingCode { address, previous });
+        Ok(true)
+    }
+
+    /// Writes one pending delegation, preserving outer rollback.
+    pub(crate) fn commit_pending_code(&mut self, address: &Address) -> DbResult<()> {
+        if let Some(code) = self.pending_code.remove(address) {
+            self.inner.push_journal(|| JournalEntry::PendingCode {
+                address: *address,
+                previous: Some(code.clone()),
+            });
+            let mut account = self.account(address)?;
+            if account.code_hash() != code.hash {
+                account.set_code(code.hash, code.code);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes pending delegations after a successful outermost frame.
+    pub(crate) fn commit_pending_codes(&mut self) -> DbResult<()> {
+        let addresses: Vec<_> = self.pending_code.keys().copied().collect();
+        for address in addresses {
+            self.commit_pending_code(&address)?;
+        }
+        Ok(())
+    }
+
+    /// Captures runtime warmth independently of persistent state and BAL read evidence.
+    pub(crate) fn frame_warmth_snapshot(&self) -> Vec<(Address, Vec<Word>)> {
+        self.accounts
+            .iter()
+            .filter(|(_, account)| account.flags.contains(AccountFlags::WARM))
+            .map(|(address, account)| {
+                let slots = account
+                    .storage
+                    .slots
+                    .iter()
+                    .filter_map(|(key, slot)| slot.is_warm.then_some(*key))
+                    .collect();
+                (*address, slots)
+            })
+            .collect()
+    }
+
+    /// Reinstates accesses that were warm before an atomic group was checkpointed.
+    pub(crate) fn restore_frame_warmth(&mut self, snapshot: &[(Address, Vec<Word>)]) {
+        for (address, keys) in snapshot {
+            if let Some(account) = self.accounts.get_mut(address) {
+                account.flags.insert(AccountFlags::WARM);
+                for key in keys {
+                    if let Some(slot) = account.storage.slots.get_mut(key) {
+                        slot.is_warm = true;
+                    }
+                }
+            }
+        }
     }
 
     /// Loads an account without skipping cold accesses.
@@ -985,6 +1081,13 @@ impl<'a> State<'a> {
                         self.transient_storage.remove(&StorageKey::new(address, key));
                     }
                 },
+                JournalEntry::PendingCode { address, previous } => {
+                    if let Some(previous) = previous {
+                        self.pending_code.insert(address, previous);
+                    } else {
+                        self.pending_code.remove(&address);
+                    }
+                }
                 JournalEntry::StorageWarmed { address, key } => {
                     self.set_storage_warm(&address, key, false);
                 }

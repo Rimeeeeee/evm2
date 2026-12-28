@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::sync::Arc;
 use alloy_eip7928::{BalAccountInfo, BlockAccessList};
-use alloy_primitives::Address;
+use alloy_primitives::{Address, KECCAK256_EMPTY};
 use core::convert::Infallible;
 
 /// Result of an EIP-7928 BAL lookup during a read.
@@ -252,9 +252,10 @@ impl BalContext {
             code_hash: code.map(|(hash, _)| *hash),
         };
         match (info.balance, info.nonce, code) {
-            (Some(balance), Some(nonce), Some((hash, code))) => Ok(BalAccountLookup::Complete(
-                AccountInfo::new(balance, nonce, *hash, Some(code.clone())),
-            )),
+            (Some(balance), Some(nonce), Some((hash, code))) => {
+                let code = (!code.is_empty() || *hash == KECCAK256_EMPTY).then(|| code.clone());
+                Ok(BalAccountLookup::Complete(AccountInfo::new(balance, nonce, *hash, code)))
+            }
             _ => Ok(BalAccountLookup::Partial(info)),
         }
     }
@@ -321,7 +322,7 @@ impl BalContext {
 /// Returned by [`BalContext::get_bal_account_info`] without consulting the backing database.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BalAccountLookup {
-    /// Every account field is known, including decoded bytecode.
+    /// Every persisted account field is known. Adopted bytecode may still need a database read.
     ///
     /// This describes field completeness, not account existence. An empty account is returned as
     /// an [`AccountInfo`]; the caller decides whether state-clearing rules make it absent.

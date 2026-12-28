@@ -90,9 +90,7 @@ impl BalChange for StorageChange {
 
 /// A code change carrying the decoded [`Bytecode`] and its cached hash.
 ///
-/// The EIP-7928 [`AlloyCodeChange`] only stores raw bytes; keeping the decoded bytecode and
-/// hash lets BAL reads populate account info without re-decoding and re-hashing, and keeps
-/// bytecode validation at import time.
+/// Decoding and hashing code happens once at import.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BalCodeChange {
     /// The [`BlockAccessIndex`] at which the code changed.
@@ -112,7 +110,7 @@ impl BalChange for BalCodeChange {
     type Value = (B256, Bytecode);
 
     fn new(index: BlockAccessIndex, value: Self::Value) -> Self {
-        Self { block_access_index: index, code: value }
+        Self::new(index, value)
     }
 
     fn block_access_index(&self) -> BlockAccessIndex {
@@ -135,7 +133,7 @@ impl TryFrom<&AlloyCodeChange> for BalCodeChange {
         let bytecode = Bytecode::new_raw_checked(change.new_code().clone())?;
         let hash = change.code_hash();
         bytecode.seed_hash(hash);
-        Ok(Self { block_access_index: change.block_access_index(), code: (hash, bytecode) })
+        Ok(Self::new(change.block_access_index(), (hash, bytecode)))
     }
 }
 

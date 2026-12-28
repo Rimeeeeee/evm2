@@ -102,6 +102,8 @@ impl TransactionEnvMut for TxEnvelope {
             Self::Eip1559(tx) => tx.gas_limit = gas_limit,
             Self::Eip4844(tx) => AsMut::<TxEip4844>::as_mut(tx).gas_limit = gas_limit,
             Self::Eip7702(tx) => tx.gas_limit = gas_limit,
+            // Frame transactions carry independent budgets on each frame.
+            Self::Eip8141(_) => {}
         }
     }
 
@@ -127,6 +129,7 @@ impl TransactionEnvMut for TxEnvelope {
             Self::Eip1559(tx) => tx.access_list = access_list,
             Self::Eip4844(tx) => AsMut::<TxEip4844>::as_mut(tx).access_list = access_list,
             Self::Eip7702(tx) => tx.access_list = access_list,
+            Self::Eip8141(_) => {}
         }
     }
 }
@@ -139,7 +142,7 @@ mod tests {
     use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 
     #[test]
-    fn transaction_env_mut_upgrades_legacy_with_access_list() {
+    fn transaction_env_mut_handles_legacy_and_frames() {
         let mut tx = TxEnvelope::Legacy(TxLegacy {
             chain_id: Some(1),
             nonce: 2,
@@ -170,5 +173,10 @@ mod tests {
                 input: Bytes::from_static(&[7]),
             })
         );
+        let mut frame = TxEnvelope::Eip8141(Default::default());
+        let original = frame.clone();
+        frame.set_gas_limit(10);
+        frame.set_access_list(AccessList::default());
+        assert_eq!(frame, original);
     }
 }

@@ -1,8 +1,8 @@
 //! Revert journal and checkpoint types.
 
 use super::{AccountFlags, AccountInfo};
-use crate::interpreter::Word;
-use alloy_primitives::Address;
+use crate::{bytecode::Bytecode, interpreter::Word};
+use alloy_primitives::{Address, B256};
 
 /// State checkpoint for reverting state changes.
 #[allow(missing_copy_implementations)]
@@ -73,6 +73,13 @@ pub enum JournalEntry {
         /// Previous transient storage value.
         previous: Option<Word>,
     },
+    /// Pending delegation changed, including a deferred write at a frame boundary.
+    PendingCode {
+        /// Account updating its delegation.
+        address: Address,
+        /// Pending delegation before this change.
+        previous: Option<PendingCode>,
+    },
     /// Storage slot was warmed by EIP-2929 access tracking.
     StorageWarmed {
         /// Account address.
@@ -80,6 +87,15 @@ pub enum JournalEntry {
         /// Storage key.
         key: Word,
     },
+}
+
+/// Delegation designator retained until its deferred write.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCode {
+    /// Hash of the pending delegation designator.
+    pub hash: B256,
+    /// Bytecode of the pending delegation designator.
+    pub code: Bytecode,
 }
 
 #[cfg(test)]

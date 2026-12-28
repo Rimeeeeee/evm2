@@ -96,7 +96,13 @@ fn load_acc_and_calc_gas<T: EvmTypesHost, H: Host<T> + ?Sized>(
     }
     let mut code = account.code;
     let mut code_address = to;
+    // EIP-8141: a protocol verifier is an address, not an account, so an indicator stored there is
+    // not followed; the call halts in the callee.
+    let verifier =
+        features.contains(EvmFeatures::EIP8141) && alloy_eips::eip8141::is_protocol_verifier(to);
     if features.contains(EvmFeatures::EIP7702)
+        && (!code.is_ecdsa_disabled() || features.contains(EvmFeatures::EIP7851))
+        && !verifier
         && let Some(delegated_address) = code.eip7702_address()
     {
         cost += gas_params.get(GasId::WarmStorageReadCost);
@@ -572,6 +578,24 @@ pub(crate) fn execute_create<T: EvmTypesHost, H: Host<T> + ?Sized>(
     let result = host.execute_message(message)?;
     merge_create_gas(gas, &result, create_state_gas)?;
     Ok(result)
+}
+
+#[instruction(dynamic_gas)]
+pub fn setselfdelegate(cx: _, [delegate]: [Word]) -> Result {
+    require_non_staticcall(cx.state)?;
+    cx.gas.spend(cx.state.gas_params().get(GasId::WarmStorageReadCost))?;
+    let delegate = delegate.to_address();
+    let authority = cx.state.message().destination;
+    let changed = cx
+        .state
+        .host()
+        .set_self_delegate(&authority, &delegate)
+        .map_err(|error| cx.state.fail(error))?;
+    if changed {
+        cx.gas.spend(cx.state.gas_params().get(GasId::SetSelfDelegate))?;
+    }
+    cx.state.set_output(0..0);
+    Err(InstrStop::Return)
 }
 
 #[instruction(dynamic_gas)]

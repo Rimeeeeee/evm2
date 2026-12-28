@@ -9,9 +9,9 @@ use crate::tracing::{
     types::{OpNaming, is_call_like},
     utils::fmt_error_msg,
 };
-use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 use alloy_consensus::transaction::Recovered;
-use alloy_eips::eip2718::Typed2718;
+use alloy_eips::{eip2718::Typed2718, eip8141::FrameStatus};
 use alloy_primitives::{Address, B256, Bytes, U256, hex, map::AddressMap};
 use alloy_rpc_types_trace::geth::GethDefaultTracingOptions;
 use core::{
@@ -20,6 +20,7 @@ use core::{
 };
 use evm2::{
     Evm, EvmFeatures, EvmTypes, Inspector, InspectorConfig, OpcodeChange, TxResultExt,
+    ethereum::eip8141::FrameGas,
     interpreter::{
         Host, InstrStop, Interpreter, Message, MessageResult,
         opcode::{OpCode, op},
@@ -28,8 +29,6 @@ use evm2::{
 };
 use serde_json::value::RawValue;
 
-#[cfg(feature = "serde")]
-use alloy_primitives::U64;
 #[cfg(feature = "serde")]
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
@@ -92,6 +91,8 @@ pub struct RawStructLogInspector {
     ///
     /// This is filled during execution.
     features: EvmFeatures,
+    /// Whether top-level messages belong to one frame transaction.
+    frame_transaction: bool,
 }
 
 impl RawStructLogInspector {
@@ -118,6 +119,7 @@ impl RawStructLogInspector {
             patches: Patches::default(),
             storage: AddressMap::default(),
             features: EvmFeatures::empty(),
+            frame_transaction: false,
         }
     }
 
@@ -170,7 +172,11 @@ impl RawStructLogInspector {
             logs.extend_from_slice(br#"{"structLogs":["#);
         }
         self.capacity_hint = logs.len().max(self.capacity_hint / 2);
-        logs.extend_from_slice(if result.is_success() {
+        let failed = !result.is_success()
+            || result.frame.as_ref().is_some_and(|frame| {
+                frame.receipts.iter().any(|receipt| receipt.status != FrameStatus::Success)
+            });
+        logs.extend_from_slice(if !failed {
             br#"],"failed":false,"gas":"#
         } else {
             br#"],"failed":true,"gas":"#
@@ -180,14 +186,14 @@ impl RawStructLogInspector {
         logs.extend_from_slice(gas.as_slice());
         if self.features.contains(EvmFeatures::EIP8037) {
             for (key, value) in [
-                (br#","executionGasUsed":"#.as_slice(), result.execution_gas_spent()),
+                (br#","regularGasUsed":"#.as_slice(), result.execution_gas_spent()),
                 (br#","stateGasUsed":"#.as_slice(), result.state_gas_spent()),
                 (br#","gasRefund":"#.as_slice(), result.final_refunded()),
             ] {
                 logs.extend_from_slice(key);
-                let mut word = [0; WORD_JSON_LEN];
-                let len = write_word(&mut word, &U256::from(value));
-                logs.extend_from_slice(&word[..len]);
+                let mut gas = ArrayBuf::<20>::new();
+                gas.u64(value);
+                logs.extend_from_slice(gas.as_slice());
             }
         }
         logs.extend_from_slice(br#","returnValue":"0x"#);
@@ -243,6 +249,7 @@ impl RawStructLogInspector {
             patches,
             storage,
             features,
+            frame_transaction,
             // kept
             opts,
             capacity_hint: _,
@@ -264,6 +271,7 @@ impl RawStructLogInspector {
         patches.clear();
         storage.clear();
         *features = EvmFeatures::empty();
+        *frame_transaction = false;
         budget.recorded = 0;
         budget.exceeded = false;
     }
@@ -295,7 +303,10 @@ impl RawStructLogInspector {
 
         let eip8037 = self.features.contains(EvmFeatures::EIP8037);
         RawDefaultFrame {
-            failed: !result.is_success(),
+            failed: !result.is_success()
+                || result.frame.as_ref().is_some_and(|frame| {
+                    frame.receipts.iter().any(|receipt| receipt.status != FrameStatus::Success)
+                }),
             gas: result.tx_gas_used(),
             execution_gas_used: eip8037.then(|| result.execution_gas_spent()),
             state_gas_used: eip8037.then(|| result.state_gas_spent()),
@@ -467,6 +478,14 @@ impl RawStructLogInspector {
         self.step = StepState::Recording(step);
     }
 
+    fn start_root(&mut self) {
+        self.logs.clear();
+        self.patches.clear();
+        self.storage.clear();
+        self.json_len = 0;
+        self.root_start_bytes = self.budget.recorded;
+    }
+
     /// Writes the struct log of the running step, unless a message it started has written it.
     ///
     /// Invoked on [`Inspector::step_end`].
@@ -540,13 +559,10 @@ impl RawStructLogInspector {
             self.frames.push(None);
             return;
         }
-        if self.frames.is_empty() && message.depth == 0 {
-            // The typed arena replaces its root. The capture limits span the whole transaction.
-            self.logs.clear();
-            self.patches.clear();
-            self.storage.clear();
-            self.json_len = 0;
-            self.root_start_bytes = self.budget.recorded;
+        if self.frames.is_empty() && (message.depth == 0 || self.frame_transaction) {
+            if !self.frame_transaction {
+                self.start_root();
+            }
             self.frames.push(Some(message.depth));
             return;
         }
@@ -587,7 +603,7 @@ impl RawStructLogInspector {
             self.write_log(&step, 0, None, None);
             self.check_budget(interp, false);
         }
-        if self.frames.is_empty() {
+        if self.frames.is_empty() && !self.frame_transaction {
             // Only the completed geth prefix counts against the budget of subsequent roots.
             if !self.budget.exceeded()
                 && self.opts.limit.is_some_and(|limit| self.json_len > limit)
@@ -704,6 +720,21 @@ impl RawStructLogInspector {
 }
 
 impl<T: EvmTypes> Inspector<T> for RawStructLogInspector {
+    fn frame_transaction_start(
+        &mut self,
+        _tx: &Arc<alloy_consensus::TxEip8141>,
+        _gas: &FrameGas,
+        host: &mut T::Host<'_>,
+    ) {
+        self.start_root();
+        self.features = host.version().features;
+        self.frame_transaction = true;
+    }
+
+    fn frame_transaction_end(&mut self, _result: &evm2::TxResult<T>, _host: &mut T::Host<'_>) {
+        self.frame_transaction = false;
+    }
+
     #[inline]
     fn initialize_interp(&mut self, interp: &mut Interpreter<'_, '_, T>) {
         self.features = interp.version().features;
@@ -812,7 +843,7 @@ pub struct RawDefaultFrame {
 impl Serialize for RawDefaultFrame {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let gas_fields = [
-            ("executionGasUsed", self.execution_gas_used),
+            ("regularGasUsed", self.execution_gas_used),
             ("stateGasUsed", self.state_gas_used),
             ("gasRefund", self.gas_refund),
         ];
@@ -822,7 +853,7 @@ impl Serialize for RawDefaultFrame {
         frame.serialize_field("gas", &self.gas)?;
         for (key, gas) in gas_fields {
             match gas {
-                Some(gas) => frame.serialize_field(key, &U64::from(gas))?,
+                Some(gas) => frame.serialize_field(key, &gas)?,
                 None => frame.skip_field(key)?,
             }
         }
