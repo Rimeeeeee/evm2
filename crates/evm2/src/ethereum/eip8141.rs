@@ -28,7 +28,6 @@ use alloy_eips::{
     },
 };
 use alloy_primitives::{Address, Bytes, U256};
-use alloy_rlp::Encodable;
 use core::marker::PhantomData;
 use derive_where::derive_where;
 
@@ -137,7 +136,7 @@ impl FrameGas {
             tx.frames.iter().try_fold((0, 0), |(regular, signatures), frame| {
                 let signature = frame.protocol_signature_len(tx.sender);
                 Ok::<_, HandlerError>((
-                    sum(regular, frame.length() as u64 - signature)?,
+                    sum(regular, frame.floor_len() - signature)?,
                     sum(signatures, signature)?,
                 ))
             })?;

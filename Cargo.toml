@@ -191,24 +191,24 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
-alloy-eip8141 = { git = "https://github.com/Rimeeeeee/eips", rev = "f95280dda9c7cebea02fc6fe9c783a2780443e13" }
-alloy-eip7928 = { git = "https://github.com/Rimeeeeee/eips", rev = "f95280dda9c7cebea02fc6fe9c783a2780443e13" }
+alloy-eip8141 = { git = "https://github.com/lean-apple/alloy-eips", rev = "ef45f312b2fa85c15dd0ccc318640ba71ef8e07e" }
+alloy-eip7928 = { git = "https://github.com/lean-apple/alloy-eips", rev = "ef45f312b2fa85c15dd0ccc318640ba71ef8e07e" }
 # Frame transaction dependencies for hegota-devnet-1.
-alloy-consensus = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-consensus-any = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-contract = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-eips = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-genesis = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-json-rpc = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-network = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-network-primitives = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-provider = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-pubsub = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-rpc-client = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-rpc-types-eth = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-rpc-types-trace = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-serde = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-signer = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-transport = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-transport-http = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
-alloy-tx-macros = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
+alloy-consensus = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-consensus-any = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-contract = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-eips = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-genesis = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-json-rpc = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-network = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-network-primitives = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-provider = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-pubsub = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-rpc-client = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-rpc-types-eth = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-rpc-types-trace = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-serde = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-signer = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-transport = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-transport-http = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
+alloy-tx-macros = { git = "https://github.com/lean-apple/alloy", rev = "aff25626396aa8606067035fe308f01142a452d9" }
