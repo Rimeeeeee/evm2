@@ -59,7 +59,9 @@ pub fn hasclaim(cx: _, [verifier, offset, len]: [Word]) -> Result<out> {
     } else {
         0..0
     };
-    let (memory, host) = cx.state.0.memory_host();
+    let memory = &cx.state.0.memory;
+    // SAFETY: The host is initialized for execution. Instructions do not borrow it as a hook.
+    let host = unsafe { cx.state.0.host.unwrap_unchecked().as_ref() };
     let claim = memory.slice(range.start as usize, (range.end - range.start) as usize);
     *out = host.frame_has_claim(*verifier, claim).ok_or(InstrStop::OpcodeNotFound)?;
 }

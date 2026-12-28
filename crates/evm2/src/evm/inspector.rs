@@ -1139,6 +1139,23 @@ mod tests {
     }
 
     #[test]
+    fn unstepped_hasclaim_does_not_leave_a_hook_running() {
+        for steps in [OpcodeSet::EMPTY, opcode_set([op::PUSH0])] {
+            let (result, _, evm) = run_evm_with_inspector_db_spec(
+                SpecId::BOGOTA,
+                InMemoryDB::default(),
+                vec![op::PUSH0, op::PUSH0, op::PUSH0, op::HASCLAIM],
+                &MessageExt::default(),
+                10_000,
+                ConfigInspector::new(steps),
+            );
+            // HASCLAIM is unavailable outside a frame transaction.
+            assert_eq!(result.stop, InstrStop::OpcodeNotFound);
+            assert!(!evm.inspector_hook_running);
+        }
+    }
+
+    #[test]
     fn message_hook_can_stop_the_parent_without_steps() {
         let (db, code) = config_test_code();
         let run = |steps| {
