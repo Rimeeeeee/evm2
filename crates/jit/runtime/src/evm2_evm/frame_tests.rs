@@ -284,7 +284,7 @@ fn run_self_delegation(backend: Option<&JitBackend>, revert: bool) -> TxResultWi
     let caller = Address::with_last_byte(0xe0);
     let mut code = vec![op::PUSH20];
     code.extend_from_slice(source.as_slice());
-    code.extend_from_slice(&[op::SETSELFDELEGATE, op::INVALID]);
+    code.extend_from_slice(&[op::SETSELFDELEGATE, op::POP, op::INVALID]);
     let mut outer = vec![op::PUSH0; 5];
     outer.push(op::PUSH20);
     outer.extend_from_slice(body.as_slice());
