@@ -353,7 +353,7 @@ builtins! {
     HasClaim       = __revmc_builtin_hasclaim(@[ecx] ptr, @[sp] ptr) None,
 
     SelfDestruct   = #[NoReturn] __revmc_builtin_selfdestruct(@[ecx] ptr, @[sp] ptr) None,
-    SetSelfDelegate    = __revmc_builtin_setselfdelegate(@[ecx] ptr, @[sp] ptr) None,
+    SetSelfDelegate    = #[NoReturn] __revmc_builtin_setselfdelegate(@[ecx] ptr, @[sp] ptr) None,
     Vouch              = __revmc_builtin_vouch(@[ecx] ptr, @[sp] ptr) None,
 }
 

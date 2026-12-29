@@ -1269,7 +1269,8 @@ impl InstData {
             | op::EXTCODECOPY
             | op::EXTCODEHASH
             | op::SLOAD
-            | op::SELFDESTRUCT => true,
+            | op::SELFDESTRUCT
+            | op::SETSELFDELEGATE => true,
             _ => false,
         }
     }
@@ -1295,7 +1296,13 @@ impl InstData {
             || self.flags.contains(InstFlags::INVALID_IMMEDIATE)
             || matches!(
                 self.opcode,
-                op::STOP | op::RETURN | op::REVERT | op::INVALID | op::SELFDESTRUCT | op::APPROVE
+                op::STOP
+                    | op::RETURN
+                    | op::REVERT
+                    | op::INVALID
+                    | op::SELFDESTRUCT
+                    | op::APPROVE
+                    | op::SETSELFDELEGATE
             )
     }
 }
