@@ -332,6 +332,7 @@ impl MemWords {
                 | op::CODECOPY
                 | op::CALLDATACOPY
                 | op::RETURNDATACOPY
+                | op::FRAMEDATACOPY
                 | op::MCOPY
                 | op::EXTCODECOPY
                 | op::CALL
@@ -380,7 +381,9 @@ impl MemWords {
                     self.set(offset, AbsValue::Const(U256Imm::new(value, interner)));
                 }
             }
-            op::CALLDATACOPY | op::RETURNDATACOPY | op::MCOPY => self.clobber(bounds(0), len(2)),
+            op::CALLDATACOPY | op::RETURNDATACOPY | op::FRAMEDATACOPY | op::MCOPY => {
+                self.clobber(bounds(0), len(2));
+            }
             op::EXTCODECOPY => self.clobber(bounds(1), len(3)),
             op::CALL | op::CALLCODE => self.clobber(bounds(5), len(6)),
             op::DELEGATECALL | op::STATICCALL => self.clobber(bounds(4), len(5)),
@@ -4650,6 +4653,28 @@ mod tests_edge_cases {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mload_after_framedatacopy() {
+        let outputs = [
+            ("PUSH 0xaa PUSH0 MSTORE", ""),
+            ("", "PUSH 1 PUSH0 PUSH 0x1f CODECOPY"),
+            ("", ""),
+        ]
+        .map(|(before, after)| {
+            let bytecode = analyze_asm_spec(
+                &format!(
+                    "{before}\nPUSH 1 PUSH 0x20 PUSH0 PUSH0 FRAMEDATACOPY\n{after}\nPUSH0 MLOAD PUSH0 SSTORE STOP"
+                ),
+                SpecId::BOGOTA,
+            );
+            let (mload, _) =
+                bytecode.iter_insts().find(|(_, data)| data.opcode == op::MLOAD).unwrap();
+            bytecode.const_output(mload)
+        });
+        assert_eq!(outputs, [None; 3]);
+        assert!(MemWords::is_write(op::FRAMEDATACOPY));
     }
 
     /// A constant `CODECOPY` that ends the word at `0x40` replaces its last bytes with the copied
