@@ -159,6 +159,11 @@ impl<T: EvmTypesHost> PrecompileProvider<T> for Precompiles<T> {
     }
 
     #[inline]
+    fn precompile_id(&self, address: &Address) -> Option<PrecompileId> {
+        self.map.as_ref().get_data(address).map(|data| data.id().clone())
+    }
+
+    #[inline]
     fn contains(&self, address: &Address) -> bool {
         self.map.as_ref().contains(address)
     }

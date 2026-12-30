@@ -6,6 +6,7 @@ use super::{
 use crate::{
     Evm, EvmFeatures, EvmTypes, EvmTypesHost, HostError,
     bytecode::Bytecode,
+    constants::FRAMEPARAM_EXECUTION_GAS_USED,
     ethereum::eip8141::FrameValidationResult,
     interpreter::{GasTracker, Host, InstrStop, Message, MessageResult, MessageResultExt, op},
     registry::HandlerResult,
@@ -148,7 +149,7 @@ impl FrameTransactionRuntime {
             7 => U256::from(f.is_atomic_batch() as u8),
             8 => f.value,
             9 => U256::from(f.limits.state),
-            10 if index < self.current_frame_index => {
+            FRAMEPARAM_EXECUTION_GAS_USED if index < self.current_frame_index => {
                 U256::from(*self.execution_gas_used.get(index)?)
             }
             11 if index < self.current_frame_index => U256::from(*self.state_gas_used.get(index)?),
@@ -801,7 +802,7 @@ mod tests {
             data: data.into(),
             ..Default::default()
         };
-        let runtime = FrameTransactionRuntime::new(
+        let mut runtime = FrameTransactionRuntime::new(
             Arc::new(TxEip8141 {
                 frames: alloc::vec![proof.clone(), proof, Frame::default()],
                 ..Default::default()
@@ -821,6 +822,14 @@ mod tests {
         query[2] = 3;
         assert_eq!(runtime.has_claim(verifier, &query), U256::ZERO);
         assert_eq!(runtime.tx_param(U256::from(11), 77), Some(U256::from(77)));
+
+        // Only completed frames expose their execution gas, even when later entries are set.
+        let gas_used = U256::from(0x0a);
+        runtime.current_frame_index = 1;
+        runtime.execution_gas_used = alloc::vec![7, 8, 9];
+        assert_eq!(runtime.param(U256::ZERO, gas_used), Some(U256::from(7)));
+        assert_eq!(runtime.param(U256::ONE, gas_used), None);
+        assert_eq!(runtime.param(U256::from(2), gas_used), None);
     }
 
     #[test]

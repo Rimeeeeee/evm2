@@ -60,6 +60,16 @@ pub trait PrecompileProvider<T: EvmTypesHost>: NonStaticAny {
     /// Returns precompile addresses and identifiers.
     fn precompile_ids(&self) -> Vec<(Address, PrecompileId)>;
 
+    /// Returns the identifier of the precompile at `address`, or `None` if none is listed there.
+    ///
+    /// Defaults to searching [`Self::precompile_ids`]. Providers should override it to avoid the
+    /// allocation.
+    fn precompile_id(&self, address: &Address) -> Option<PrecompileId> {
+        self.precompile_ids()
+            .into_iter()
+            .find_map(|(listed, id)| (listed == *address).then_some(id))
+    }
+
     /// Returns whether `address` has a registered precompile.
     fn contains(&self, address: &Address) -> bool;
 
