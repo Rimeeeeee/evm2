@@ -52,3 +52,6 @@ pub const EIP7702_BYTECODE_LEN: usize = 23;
 /// EIP-7708 ETH transfer log topic.
 pub const EIP7708_TRANSFER_TOPIC: B256 =
     b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
+
+/// EIP-8141 `FRAMEPARAM` selector for the execution gas a completed frame used.
+pub const FRAMEPARAM_EXECUTION_GAS_USED: u8 = 0x0a;
