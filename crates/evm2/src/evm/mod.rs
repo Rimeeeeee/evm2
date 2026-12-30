@@ -127,7 +127,7 @@ use crate::{
         MessageKind, MessageResult, MessageResultExt, Word, create_preaccess_failure,
         private::HookToken,
     },
-    precompiles::SECP256K1_ECRECOVER,
+    precompiles::PrecompileId,
     registry::{HandlerResult, TxRegistry},
     trustme,
     version::{EvmFeatures, GasId, GasParams},
@@ -926,11 +926,11 @@ impl<'a, T: EvmTypes> Evm<'a, T> {
     /// Returns `true` if `address` is an active precompile that reads no state.
     ///
     /// These are the only call targets EIP-8141 permits in the pure context. EIP-8151 makes
-    /// `ECRECOVER` read the signer's account, which excludes it.
+    /// `ECRECOVER` read the signer's account, which excludes it at any address.
     pub fn is_pure_precompile(&self, address: &Address) -> bool {
         self.precompiles().contains(address)
             && !(self.feature(EvmFeatures::EIP8151)
-                && *address == SECP256K1_ECRECOVER::<T>().address())
+                && self.precompiles().precompile_id(address) == Some(PrecompileId::EcRec))
     }
 
     /// Warms every precompile address in the prewarm set.

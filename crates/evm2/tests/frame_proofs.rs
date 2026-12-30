@@ -190,16 +190,31 @@ fn proof_runner_requires_statically_pure_code() {
 
 #[test]
 fn pure_staticcall_only_accepts_active_pure_precompiles() {
-    for (target, valid) in [(2, true), (1, false), (0xc2, false)] {
+    let (ecrecover, sha256) = (Address::with_last_byte(1), Address::with_last_byte(2));
+    // Purity follows the implementation, so swapping the two also swaps which one is callable.
+    let swap = [(ecrecover, sha256), (sha256, ecrecover)];
+    for (moves, target, valid) in [
+        (&[][..], 2, true),
+        (&[], 1, false),
+        (&[], 0xc2, false),
+        (&swap, 1, true),
+        (&swap, 2, false),
+    ] {
         // STATICCALL(gas, target, 0, 0, 0, 0), discard success, STOP.
         let code = [0x5f, 0x5f, 0x5f, 0x5f, 0x60, target, 0x61, 0x03, 0xe8, 0xfa, 0x50, 0x00];
         let db = common::database([(SENDER, APPROVE_BOTH), (VERIFIER, code.as_slice())]);
         let mut evm = common::evm(db);
+        evm.precompiles_mut().move_precompiles(moves).unwrap();
+        assert_eq!(evm.is_pure_precompile(&Address::with_last_byte(target)), valid);
         let tx = payload(vec![
             proof(VERIFIER, B256::ZERO, &[], 10000),
             frame(FrameMode::Verify, SENDER),
         ]);
-        assert_eq!(evm.transact(&recovered(tx)).is_ok(), valid, "target {target:#x}");
+        assert_eq!(
+            evm.transact(&recovered(tx)).is_ok(),
+            valid,
+            "target {target:#x}, moves {moves:?}"
+        );
     }
 }
 

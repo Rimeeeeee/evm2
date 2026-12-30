@@ -823,12 +823,13 @@ mod tests {
         assert_eq!(runtime.has_claim(verifier, &query), U256::ZERO);
         assert_eq!(runtime.tx_param(U256::from(11), 77), Some(U256::from(77)));
 
-        // Only completed frames expose their execution gas.
+        // Only completed frames expose their execution gas, even when later entries are set.
         let gas_used = U256::from(0x0a);
         runtime.current_frame_index = 1;
-        runtime.execution_gas_used = alloc::vec![7];
+        runtime.execution_gas_used = alloc::vec![7, 8, 9];
         assert_eq!(runtime.param(U256::ZERO, gas_used), Some(U256::from(7)));
         assert_eq!(runtime.param(U256::ONE, gas_used), None);
+        assert_eq!(runtime.param(U256::from(2), gas_used), None);
     }
 
     #[test]

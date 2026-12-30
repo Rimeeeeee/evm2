@@ -81,6 +81,14 @@ fn unlisted_precompiles_trace_like_contracts() {
     assert_eq!(selectors, [((hex!("aabbccdd").into(), 0), 1)]);
 }
 
+#[test]
+fn precompile_id_defaults_to_the_listed_identifiers() {
+    let precompiles = OnDemandPrecompiles(Precompiles::base(SpecId::OSAKA));
+    let ecrecover = Address::with_last_byte(1);
+    assert_eq!(precompiles.precompile_id(&ecrecover), Some(PrecompileId::EcRec));
+    assert_eq!(precompiles.precompile_id(&ON_DEMAND), None);
+}
+
 /// The base precompiles, plus [`ON_DEMAND`], which is dispatched to but not listed.
 struct OnDemandPrecompiles(Precompiles<BaseEvmTypes>);
 
