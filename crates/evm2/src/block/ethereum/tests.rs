@@ -7,10 +7,11 @@ use crate::{
     ethereum::{TxEnvelope, ethereum_tx_registry},
     evm::{
         AccountInfo, BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_REQUEST_ADDRESS,
-        BUILDER_EXIT_REQUEST_ADDRESS, CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS,
-        InMemoryDB, WITHDRAWAL_REQUEST_ADDRESS,
+        BUILDER_EXIT_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+        CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS, InMemoryDB,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, WITHDRAWAL_REQUEST_ADDRESS,
     },
-    interpreter::{Host, MessageExt},
+    interpreter::{Host, MessageExt, op},
     registry::{HandlerResult, TxRegistry, TxRequest, handler},
     utils::b256_to_word,
 };
@@ -354,4 +355,93 @@ fn zero_reward_removes_empty_account_from_spurious_dragon() {
     };
     assert!(run(SpecId::SPURIOUS_DRAGON).account(&BENEFICIARY).unwrap().info.is_none());
     assert!(run(SpecId::TANGERINE).account(&BENEFICIARY).is_none());
+}
+
+#[test]
+fn pq_registration_calls_start_at_heze() {
+    for spec in [SpecId::AMSTERDAM, SpecId::HEZE] {
+        let mut evm = evm_with(spec, 0, database());
+        for (address, value) in [
+            (BUILDER_DEPOSIT_REQUEST_ADDRESS, 3),
+            (BUILDER_EXIT_REQUEST_ADDRESS, 4),
+            (VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, 5),
+            (BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, 6),
+        ] {
+            // Accepted transaction changes must be visible without backing database code.
+            evm.overlay_db_mut().insert_account_info(
+                &address,
+                AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from(vec![
+                    op::PUSH1,
+                    value,
+                    op::PUSH0,
+                    op::MSTORE8,
+                    op::PUSH1,
+                    1,
+                    op::PUSH0,
+                    op::RETURN,
+                ]))),
+            );
+        }
+        let output = EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder)
+            .finish()
+            .unwrap();
+        let expected = if spec == SpecId::HEZE { 6 } else { 4 };
+        assert_eq!(output.result.requests.len(), expected - 2);
+        for (request, value) in output.result.requests.iter().zip(3..=expected as u8) {
+            assert_eq!(request.as_ref(), &[value, value]);
+        }
+        // Dedicated system-call gas does not consume the block's zero gas budget.
+        assert_eq!(output.result.gas_used, 0);
+        assert!(output.result.receipts.is_empty());
+    }
+    // Pre-fork execution does not require the registration contracts to exist.
+    assert!(executor(SpecId::AMSTERDAM, 0, ctx(), EthBlockRules::default()).finish().is_ok());
+}
+
+#[test]
+fn pq_registration_rejects_missing_code_and_failed_calls() {
+    for address in
+        [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+    {
+        for (code, reason) in [
+            (None, None),
+            (Some(Bytes::new()), None),
+            (Some(Bytes::from_static(&[op::PUSH0, op::PUSH0, op::REVERT])), Some("Revert")),
+            (Some(Bytes::from_static(&[op::INVALID])), Some("InvalidFEOpcode")),
+            (Some(Bytes::from_static(&[op::JUMPDEST, op::PUSH0, op::JUMP])), Some("OutOfGas")),
+        ] {
+            let mut database = database();
+            for contract in
+                [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
+            {
+                let code = if contract == address {
+                    code.clone()
+                } else {
+                    Some(Bytes::from_static(&[op::STOP]))
+                };
+                if let Some(code) = code {
+                    database.insert_account_info(
+                        &contract,
+                        AccountInfo::default().with_nonce(1).with_code(Bytecode::new_legacy(code)),
+                    );
+                }
+            }
+            let evm = evm_with(SpecId::HEZE, 0, database);
+            let error =
+                EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder)
+                    .finish()
+                    .unwrap_err();
+            if let Some(reason) = reason {
+                assert_eq!(
+                    error.to_string(),
+                    alloc::format!("EVM system call to {address} failed: {reason}")
+                );
+            } else {
+                assert!(matches!(error,
+                    BlockExecutionError::Validation(BlockValidationError::SystemContractEmpty { address: missing })
+                    if missing == address
+                ));
+            }
+        }
+    }
 }

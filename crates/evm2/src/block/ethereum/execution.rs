@@ -10,8 +10,9 @@ use crate::{
     },
     evm::{
         AccountChangeRef, AccountInfo, BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_REQUEST_ADDRESS,
-        BUILDER_EXIT_REQUEST_ADDRESS, CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS,
-        StateChangeSink, SystemTx, WITHDRAWAL_REQUEST_ADDRESS,
+        BUILDER_EXIT_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+        CONSOLIDATION_REQUEST_ADDRESS, HISTORY_STORAGE_ADDRESS, StateChangeSink, SystemTx,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, WITHDRAWAL_REQUEST_ADDRESS,
     },
     interpreter::InstrStop,
     registry::HandlerError,
@@ -42,6 +43,10 @@ pub const DEPOSIT_BYTES_SIZE: usize = 48 + 32 + 8 + 96 + 8;
 pub const BUILDER_DEPOSIT_REQUEST_TYPE: u8 = 0x03;
 /// EIP-8282 builder exit request type.
 pub const BUILDER_EXIT_REQUEST_TYPE: u8 = 0x04;
+/// EIP-8483 validator PQ registration request type (provisional).
+pub const VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE: u8 = 0x05;
+/// EIP-8483 builder PQ registration request type (provisional).
+pub const BUILDER_PQ_REGISTRATION_REQUEST_TYPE: u8 = 0x06;
 
 /// First topic of the deposit contract's `DepositEvent`.
 const DEPOSIT_EVENT_SIGNATURE_HASH: B256 =
@@ -377,7 +382,7 @@ fn extract_deposit_data(data: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs the EIP-7002, EIP-7251 and EIP-8282 request system calls.
+/// Runs the EIP-7002, EIP-7251, EIP-8282 and EIP-8483 request system calls.
 pub fn post_execution_system_call_state_changes<T: EvmTypes>(
     evm: &mut Evm<'_, T>,
     block_state: &mut BlockState,
@@ -452,6 +457,23 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
         );
     }
 
+    if spec_id.enables(SpecId::HEZE) {
+        for (address, request_type) in [
+            (VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE),
+            (BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_TYPE),
+        ] {
+            let result = execute_system_call(
+                evm,
+                block_state,
+                stream_state,
+                on_state_update,
+                address,
+                Bytes::new(),
+            )?;
+            requests.push_request_with_type(request_type, result.output);
+        }
+    }
+
     Ok(())
 }
 
@@ -463,6 +485,17 @@ fn execute_system_call<T: EvmTypes>(
     address: Address,
     data: Bytes,
 ) -> Result<TxResult<T>, BlockExecutionError> {
+    // Read the accepted overlay after all preceding system calls have executed.
+    if matches!(
+        address,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS | BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS
+    ) && evm
+        .read_account_info(&address)
+        .map_err(map_database_error)?
+        .is_none_or(|account| account.is_empty_code_hash())
+    {
+        return Err(BlockValidationError::SystemContractEmpty { address }.into());
+    }
     let executed = evm.system_call(SystemTx::new(address, data)).map_err(map_handler_error)?;
     // History and beacon-root calls accept reverts and halts, unlike request-producing calls.
     if !executed.result().is_success()
