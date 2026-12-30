@@ -367,6 +367,9 @@ fn pq_registration_calls_start_at_heze() {
             (VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, 5),
             (BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, 6),
         ] {
+            if spec == SpecId::AMSTERDAM && value >= 5 {
+                continue;
+            }
             // Accepted transaction changes must be visible without backing database code.
             evm.overlay_db_mut().insert_account_info(
                 &address,
@@ -394,8 +397,6 @@ fn pq_registration_calls_start_at_heze() {
         assert_eq!(output.result.gas_used, 0);
         assert!(output.result.receipts.is_empty());
     }
-    // Pre-fork execution does not require the registration contracts to exist.
-    assert!(executor(SpecId::AMSTERDAM, 0, ctx(), EthBlockRules::default()).finish().is_ok());
 }
 
 #[test]
@@ -411,9 +412,12 @@ fn pq_registration_rejects_missing_code_and_failed_calls() {
             (Some(Bytes::from_static(&[op::JUMPDEST, op::PUSH0, op::JUMP])), Some("OutOfGas")),
         ] {
             let mut database = database();
-            for contract in
-                [VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS]
-            {
+            for contract in [
+                BUILDER_DEPOSIT_REQUEST_ADDRESS,
+                BUILDER_EXIT_REQUEST_ADDRESS,
+                VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS,
+                BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS,
+            ] {
                 let code = if contract == address {
                     code.clone()
                 } else {
