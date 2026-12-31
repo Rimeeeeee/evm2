@@ -1246,9 +1246,9 @@ fn custom_data_weights_price_zero_bytes_and_reject_cost_overflow() {
     tx.frames[0].data = vec![0, 1, 2, 0].into();
     tx.frames[0].limits = Default::default();
     let gas = FrameGas::calculate(&tx, &version).unwrap();
-    // Standard calldata uses byte weights; the floor prices all 33 encoded frame bytes.
+    // Standard calldata uses byte weights; the floor prices 70 fixed bytes and the data.
     assert_eq!(gas.intrinsic, 12_523);
-    assert_eq!(gas.floor, 12_000 + 33 * 5 * 11);
+    assert_eq!(gas.floor, 12_000 + (70 + 4) * 5 * 11);
     assert_eq!(gas.maximum, gas.floor);
     for multiplier in [GasId::TxTokenNonZeroByteMultiplier, GasId::TxFloorZeroByteMultiplier] {
         let mut overflow = version;

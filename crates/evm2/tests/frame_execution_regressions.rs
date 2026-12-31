@@ -454,7 +454,7 @@ fn assert_native_case(case: &Case, result: &Outcome) {
     );
 
     // These matrices contain no proof frames. Derive the intrinsic and floor
-    // directly from their wire bytes, independently of FrameGas::calculate.
+    // directly from their data and 70 fixed bytes, independently of FrameGas::calculate.
     let bytes = case.tx.frames.iter().flat_map(|frame| frame.data.iter());
     let mut tokens = 0;
     for byte in bytes {
@@ -464,9 +464,8 @@ fn assert_native_case(case: &Case, result: &Outcome) {
         + 475 * case.tx.frames.len() as u64
         + 6_000 * u64::from(!case.tx.frames.iter().all(|frame| frame.value.is_zero()));
     let intrinsic = base + 4 * tokens;
-    let encoded_bytes =
-        case.tx.frames.iter().map(|frame| alloy_rlp::encode(frame).len() as u64).sum::<u64>();
-    let floor = 12_000 + 64 * encoded_bytes;
+    let floor_bytes = case.tx.frames.iter().map(|frame| 70 + frame.data.len() as u64).sum::<u64>();
+    let floor = 12_000 + 64 * floor_bytes;
     let expected_state = state.iter().sum::<u64>();
     let expected_execution = intrinsic + executions.iter().sum::<u64>();
     let expected_spent = expected_execution + expected_state;
