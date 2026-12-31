@@ -291,7 +291,7 @@ fn additional_cases() -> Vec<Case> {
         0x51, 0x61, 0xc3, 0x50, 0xf1, 0x50, 0x00,
     ]);
     cases.push(base_case(
-        "created_then_sendall_stream",
+        "created_account_survives_sendall",
         &sendall,
         &[],
         vec![frame(FrameMode::Sender, BODY)],
@@ -416,11 +416,19 @@ fn assert_native_case(case: &Case, result: &Outcome) {
             created,
             Account { nonce: 1, code_hash: alloy_primitives::keccak256([0]), ..Default::default() },
         );
-    } else if name == "created_then_sendall_stream" {
-        // EIP-6780 deletes the account created and destroyed in this transaction.
+    } else if name == "created_account_survives_sendall" {
+        // The beneficiary is warm, so SENDALL charges only its base cost.
         executions[1] = 20_170 + gp.keccak256_word_cost(2);
         state[1] = gp.create_state_gas() + gp.code_deposit_state_gas(2);
         accounts.get_mut(&BODY).unwrap().nonce = 1;
+        accounts.insert(
+            BODY.create(0),
+            Account {
+                nonce: 1,
+                code_hash: alloy_primitives::keccak256([0x5f, 0xff]),
+                ..Default::default()
+            },
+        );
     } else if name == "sstore" || name.starts_with("paid_budget_") {
         executions[1] = 15_105;
 
@@ -1197,6 +1205,39 @@ mod extensions {
         assert_eq!(frame.receipts[1].status, FrameStatus::Failure);
         assert!(frame.outputs[1].is_empty());
     }
+}
+
+#[test]
+fn sendall_requires_a_beneficiary_and_preserves_the_sending_account() {
+    use evm2::interpreter::op;
+
+    let tx = common::recovered(common::payload(vec![
+        frame(FrameMode::Verify, SENDER),
+        frame(FrameMode::Sender, BODY),
+    ]));
+    let db = common::database([(SENDER, APPROVE_BOTH), (BODY, &[op::SELFDESTRUCT])]);
+    let mut evm = common::evm(db);
+    let outcome = evm.transact(&tx).unwrap().discard().frame.unwrap();
+    assert_eq!(outcome.stops[1], InstrStop::StackUnderflow);
+
+    let mut code = vec![op::PUSH20];
+    code.extend_from_slice(OTHER.as_slice());
+    code.extend_from_slice(&[op::SELFDESTRUCT, op::INVALID]);
+    let mut db = common::database([(SENDER, APPROVE_BOTH)]);
+    db.insert_account_info(&BODY, common::account(&code).with_nonce(1));
+    let mut evm = common::evm(db);
+    let outcome = evm.transact(&tx).unwrap().commit().frame.unwrap();
+    assert_eq!(outcome.receipts[1].status, FrameStatus::Success);
+    assert_eq!(outcome.receipts[1].gas_used.execution, 3_000 + 3 + 5_000 + 3_000 + 9_000);
+    assert_eq!(
+        outcome.receipts[1].gas_used.state,
+        evm.version().gas_params.new_account_state_gas(),
+    );
+    assert_eq!(evm.state_mut().account(&OTHER).unwrap().balance(), U256::from(1_000_000_000));
+    let mut sender = evm.state_mut().account(&BODY).unwrap();
+    assert_eq!(sender.balance(), U256::ZERO);
+    assert_eq!(sender.nonce(), 1);
+    assert_eq!(sender.load_code().unwrap().original_byte_slice(), code);
 }
 
 #[test]

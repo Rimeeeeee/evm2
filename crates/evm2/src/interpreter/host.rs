@@ -175,6 +175,11 @@ pub trait Host<T: EvmTypesHost> {
     /// Stores a transient storage slot.
     fn tstore(&mut self, address: &Address, key: &Word, value: &Word);
 
+    /// Changes a transaction-scoped signature vouch for the executing account.
+    fn vouch(&mut self, _address: &Address, _key: &Word, _enabled: bool) -> Result<(), HostError> {
+        Err(InstrStop::OpcodeNotFound.into())
+    }
+
     /// Records a log emitted from `address`.
     ///
     /// `LOG0`-`LOG4` pass `topics` and `data` borrowed from interpreter buffers, and other callers
@@ -208,16 +213,18 @@ pub trait Host<T: EvmTypesHost> {
     }
 
     /// Tests a resolved claim in the current frame transaction; returns `None` outside one.
-    fn frame_has_claim(&self, _verifier: Word, _key: Word, _msg: Word) -> Option<Word> {
+    fn frame_has_claim(&self, _verifier: Word, _claim: &[u8]) -> Option<Word> {
         None
     }
 
     /// Atomically applies approval and returns its state-gas charge.
+    /// A static call can approve only from within a VERIFY frame.
     fn approve_frame(
         &mut self,
         _address: Address,
         _scope: Word,
         _state_left: u64,
+        _is_static: bool,
     ) -> Result<u64, HostError> {
         Err(InstrStop::OpcodeNotFound.into())
     }
@@ -313,7 +320,7 @@ pub trait Host<T: EvmTypesHost> {
         super::instructions::execute_create(self, gas, message)
     }
 
-    /// Registers the current contract for self-destruction.
+    /// Transfers the current contract's balance and applies the active fork's destruction rules.
     fn selfdestruct(
         &mut self,
         contract: &Address,

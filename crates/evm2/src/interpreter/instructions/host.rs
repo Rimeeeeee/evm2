@@ -109,6 +109,13 @@ pub fn tstore(cx: _, [key, value]: [Word]) -> Result {
     cx.state.host().tstore(destination, key, value);
 }
 
+#[instruction]
+pub fn vouch(cx: _, [key, value]: [Word]) -> Result {
+    require_non_staticcall(cx.state)?;
+    let destination = &cx.state.message().destination;
+    cx.state.host().vouch(destination, key, !value.is_zero()).map_err(|err| cx.state.fail(err))
+}
+
 #[instruction(no_stack_preamble, dynamic_gas)]
 pub fn log<const N: usize>(cx: _) -> Result {
     log_common(cx, stack, N)

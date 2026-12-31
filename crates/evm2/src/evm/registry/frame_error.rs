@@ -17,6 +17,9 @@ pub enum FrameTransactionError {
     /// Gas reservations or payment arithmetic overflowed.
     #[error("overflow payment in transaction")]
     PaymentOverflow,
+    /// At least one frame transaction fee field exceeds the unsigned 128-bit limit.
+    #[error("EIP-8141 fee fields must fit in 128 bits")]
+    FeeOverflow,
     /// The execution or blob base-fee reservation overflowed.
     #[error("gas price is less than basefee")]
     BaseFeeOverflow,

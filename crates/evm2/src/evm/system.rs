@@ -59,17 +59,17 @@ pub const BUILDER_DEPOSIT_REQUEST_ADDRESS: Address =
 pub const BUILDER_EXIT_REQUEST_ADDRESS: Address =
     address!("0x000064D678505AD48F8CCB093BC65613800E8282");
 
-/// EIP-8483 validator PQ registration contract address (provisional).
-///
-/// Matches the Hegota devnet contract deployment.
+/// EIP-8483 validator PQ registration contract address.
 pub const VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
-    address!("0x0000A087E18201ADFAB5F03B33CB571F7E158344");
+    address!("0x8874C93c00294137fc7f76089058d1cdf40A8483");
 
-/// EIP-8483 builder PQ registration contract address (provisional).
-///
-/// Matches execution-specs at `167dd231c4f3c7f456fd17007e329d3b5f53bc9a`.
+/// EIP-8483 builder PQ registration contract address.
 pub const BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS: Address =
-    address!("0x00001d225e8c1148b8f9C412a514727f9808ee20");
+    address!("0xB02e5E352e1aBbD14eBB6968110CAc90270b8483");
+
+/// EIP-8483 standalone leanXMSS verifier contract address.
+pub const LEANXMSS_VERIFIER_ADDRESS: Address =
+    address!("0x0435CdB9d078c10dD7bf49838f916C1A260c8483");
 
 /// System transaction input for [`Evm::system_call`].
 #[derive(Clone, Debug, PartialEq, Eq)]

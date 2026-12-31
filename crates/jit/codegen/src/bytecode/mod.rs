@@ -824,7 +824,7 @@ impl<'a> Bytecode<'a> {
             }
             op::MLOAD | op::MSTORE => [Some((operand(0), Some(32))), None],
             op::MSTORE8 => [Some((operand(0), Some(1))), None],
-            op::CALLDATACOPY | op::CODECOPY | op::RETURNDATACOPY => {
+            op::CALLDATACOPY | op::CODECOPY | op::RETURNDATACOPY | op::FRAMEDATACOPY => {
                 [Some((operand(0), operand(2))), None]
             }
             op::EXTCODECOPY => [Some((operand(1), operand(3))), None],
@@ -1269,7 +1269,8 @@ impl InstData {
             | op::EXTCODECOPY
             | op::EXTCODEHASH
             | op::SLOAD
-            | op::SELFDESTRUCT => true,
+            | op::SELFDESTRUCT
+            | op::SETSELFDELEGATE => true,
             _ => false,
         }
     }
@@ -1295,7 +1296,13 @@ impl InstData {
             || self.flags.contains(InstFlags::INVALID_IMMEDIATE)
             || matches!(
                 self.opcode,
-                op::STOP | op::RETURN | op::REVERT | op::INVALID | op::SELFDESTRUCT | op::APPROVE
+                op::STOP
+                    | op::RETURN
+                    | op::REVERT
+                    | op::INVALID
+                    | op::SELFDESTRUCT
+                    | op::APPROVE
+                    | op::SETSELFDELEGATE
             )
     }
 }

@@ -655,15 +655,17 @@ fn precompile_dispatch_uses_original_callee(
     opcode: Option<u8>,
 ) {
     let callee = Address::with_last_byte(callee);
-    let delegate = Address::with_last_byte(0x33);
     let parent = Address::with_last_byte(0x44);
     let caller = Address::with_last_byte(0xaa);
     let mut database = InMemoryDB::default();
+    // Install the same code at ordinary and precompile delegation targets.
+    if let Some(delegate) = code.eip7702_address() {
+        database.insert_account_info(
+            &delegate,
+            AccountInfo::default().with_code(legacy_bytecode(hex!("602a60005260206000f3"))),
+        );
+    }
     database.insert_account_info(&callee, AccountInfo::default().with_code(code));
-    database.insert_account_info(
-        &delegate,
-        AccountInfo::default().with_code(legacy_bytecode(hex!("602a60005260206000f3"))),
-    );
 
     let target = if let Some(opcode) = opcode {
         // Copy transaction input into memory, call the callee, and return its entire output.

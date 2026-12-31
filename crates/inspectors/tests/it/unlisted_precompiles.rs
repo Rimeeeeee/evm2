@@ -21,6 +21,42 @@ const PROBE: Address = Address::with_last_byte(0x45);
 /// A precompile the provider dispatches to without listing it.
 const ON_DEMAND: Address = Address::repeat_byte(0x20);
 
+/// The base precompiles, plus [`ON_DEMAND`], which is dispatched to but not listed.
+struct OnDemandPrecompiles(Precompiles<BaseEvmTypes>);
+
+impl PrecompileProvider<BaseEvmTypes> for OnDemandPrecompiles {
+    fn addresses(&self) -> Vec<Address> {
+        self.0.addresses()
+    }
+
+    fn precompile_ids(&self) -> Vec<(Address, PrecompileId)> {
+        self.0.precompile_ids()
+    }
+
+    fn contains(&self, address: &Address) -> bool {
+        *address == ON_DEMAND || self.0.contains(address)
+    }
+
+    fn move_precompiles(
+        &mut self,
+        moves: &[(Address, Address)],
+    ) -> Result<(), MovePrecompileError> {
+        self.0.move_precompiles(moves)
+    }
+
+    fn execute(
+        &mut self,
+        evm: &mut Evm<'_, BaseEvmTypes>,
+        message: &Message<BaseEvmTypes>,
+        gas: &mut GasTracker,
+    ) -> Option<PrecompileResult> {
+        if message.call_target == ON_DEMAND {
+            return Some(Ok(PrecompileOutput::new(Bytes::new())));
+        }
+        self.0.execute(evm, message, gas)
+    }
+}
+
 /// Runs a call to `PROBE` under `inspector`.
 fn run_probe<I: evm2::Inspector<BaseEvmTypes>>(inspector: &mut I) {
     let mut db = InMemoryDB::default();
@@ -81,38 +117,10 @@ fn unlisted_precompiles_trace_like_contracts() {
     assert_eq!(selectors, [((hex!("aabbccdd").into(), 0), 1)]);
 }
 
-/// The base precompiles, plus [`ON_DEMAND`], which is dispatched to but not listed.
-struct OnDemandPrecompiles(Precompiles<BaseEvmTypes>);
-
-impl PrecompileProvider<BaseEvmTypes> for OnDemandPrecompiles {
-    fn addresses(&self) -> Vec<Address> {
-        self.0.addresses()
-    }
-
-    fn precompile_ids(&self) -> Vec<(Address, PrecompileId)> {
-        self.0.precompile_ids()
-    }
-
-    fn contains(&self, address: &Address) -> bool {
-        *address == ON_DEMAND || self.0.contains(address)
-    }
-
-    fn move_precompiles(
-        &mut self,
-        moves: &[(Address, Address)],
-    ) -> Result<(), MovePrecompileError> {
-        self.0.move_precompiles(moves)
-    }
-
-    fn execute(
-        &mut self,
-        evm: &mut Evm<'_, BaseEvmTypes>,
-        message: &Message<BaseEvmTypes>,
-        gas: &mut GasTracker,
-    ) -> Option<PrecompileResult> {
-        if message.call_target == ON_DEMAND {
-            return Some(Ok(PrecompileOutput::new(Bytes::new())));
-        }
-        self.0.execute(evm, message, gas)
-    }
+#[test]
+fn precompile_id_defaults_to_the_listed_identifiers() {
+    let precompiles = OnDemandPrecompiles(Precompiles::base(SpecId::OSAKA));
+    let ecrecover = Address::with_last_byte(1);
+    assert_eq!(precompiles.precompile_id(&ecrecover), Some(PrecompileId::EcRec));
+    assert_eq!(precompiles.precompile_id(&ON_DEMAND), None);
 }

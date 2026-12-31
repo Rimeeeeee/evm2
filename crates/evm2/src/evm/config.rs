@@ -421,6 +421,12 @@ impl EvmTypesHost for BaseEvmTypes {
     #[cfg(dispatch_match)]
     const BASE_MATCH_LOOPS: Option<[MatchLoop<Self>; SpecId::COUNT]> =
         Some(crate::interpreter::dispatch::base_match_loops::all());
+
+    #[inline]
+    fn delegation_resolves_to_empty_code(evm: &Evm<'_, Self>, target: &Address) -> bool {
+        // EIP-7702 skips both native dispatch and stored code at a delegated precompile.
+        evm.precompiles().contains(target)
+    }
 }
 
 /// Base EVM configuration for an inherited base specification ID.

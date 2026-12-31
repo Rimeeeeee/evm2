@@ -406,12 +406,18 @@ mod tests {
 
     #[test]
     fn same_block_accesses_use_previous_known_size() {
-        let bytecode = analyze_asm("PUSH0 PUSH 64 MSTORE PUSH0 MLOAD STOP");
-        let mstore = nth_inst(&bytecode, op::MSTORE, 0);
-        let mload = nth_inst(&bytecode, op::MLOAD, 0);
+        for (write, opcode) in [
+            ("PUSH0 PUSH 64 MSTORE", op::MSTORE),
+            ("PUSH 32 PUSH0 PUSH 64 CALLDATACOPY", op::CALLDATACOPY),
+            ("PUSH 1 PUSH 32 PUSH0 PUSH 64 FRAMEDATACOPY", op::FRAMEDATACOPY),
+        ] {
+            let bytecode = analyze_asm_spec(&format!("{write} PUSH0 MLOAD STOP"), SpecId::BOGOTA);
+            let write = nth_inst(&bytecode, opcode, 0);
+            let mload = nth_inst(&bytecode, op::MLOAD, 0);
 
-        assert_section(&bytecode, mstore, 0, 96);
-        assert_section(&bytecode, mload, 96, 32);
+            assert_section(&bytecode, write, 0, 96);
+            assert_section(&bytecode, mload, 96, 32);
+        }
     }
 
     #[test]

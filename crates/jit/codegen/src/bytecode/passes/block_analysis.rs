@@ -332,6 +332,7 @@ impl MemWords {
                 | op::CODECOPY
                 | op::CALLDATACOPY
                 | op::RETURNDATACOPY
+                | op::FRAMEDATACOPY
                 | op::MCOPY
                 | op::EXTCODECOPY
                 | op::CALL
@@ -380,7 +381,9 @@ impl MemWords {
                     self.set(offset, AbsValue::Const(U256Imm::new(value, interner)));
                 }
             }
-            op::CALLDATACOPY | op::RETURNDATACOPY | op::MCOPY => self.clobber(bounds(0), len(2)),
+            op::CALLDATACOPY | op::RETURNDATACOPY | op::FRAMEDATACOPY | op::MCOPY => {
+                self.clobber(bounds(0), len(2));
+            }
             op::EXTCODECOPY => self.clobber(bounds(1), len(3)),
             op::CALL | op::CALLCODE => self.clobber(bounds(5), len(6)),
             op::DELEGATECALL | op::STATICCALL => self.clobber(bounds(4), len(5)),
@@ -425,13 +428,15 @@ impl MemWords {
         self.words.insert(i, (offset, value));
     }
 
-    /// Forgets every word that a write of at most `len` bytes at an offset in `offset` may
-    /// overlap, and clears `pristine`.
+    /// Forgets every word that a nonempty write of at most `len` bytes at an offset in `offset`
+    /// may overlap, and clears `pristine`.
     fn clobber(&mut self, offset: Option<RangeInclusive<u32>>, len: Option<u32>) {
+        if len == Some(0) {
+            return;
+        }
         self.pristine = false;
-        match (offset, len) {
-            (_, Some(0)) => {}
-            (Some(offset), len) => {
+        match offset {
+            Some(offset) => {
                 // Inline immediates are below 2^31, so these sums cannot overflow.
                 let end = len.map_or(u32::MAX, |len| offset.last + len);
                 // Words are sorted and disjoint, so the overlapped ones are a contiguous run.
@@ -439,7 +444,7 @@ impl MemWords {
                 let n = self.words[start..].partition_point(|&(o, _)| o < end);
                 self.words.drain(start..start + n);
             }
-            (None, _) => self.words.clear(),
+            None => self.words.clear(),
         }
     }
 
@@ -4650,6 +4655,29 @@ mod tests_edge_cases {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mload_after_framedatacopy() {
+        let outputs = [
+            ("PUSH 0xaa PUSH0 MSTORE", "", 32),
+            ("", "PUSH 1 PUSH0 PUSH 0x1f CODECOPY", 32),
+            ("", "", 32),
+            ("", "PUSH 1 PUSH0 PUSH 0x1f CODECOPY", 0),
+        ]
+        .map(|(before, after, len)| {
+            let bytecode = analyze_asm_spec(
+                &format!(
+                    "{before}\nPUSH 1 PUSH {len} PUSH0 PUSH0 FRAMEDATACOPY\n{after}\nPUSH0 MLOAD PUSH0 SSTORE STOP"
+                ),
+                SpecId::BOGOTA,
+            );
+            let (mload, _) =
+                bytecode.iter_insts().find(|(_, data)| data.opcode == op::MLOAD).unwrap();
+            bytecode.const_output(mload)
+        });
+        assert_eq!(outputs, [None, None, None, Some(U256::from(0x60))]);
+        assert!(MemWords::is_write(op::FRAMEDATACOPY));
     }
 
     /// A constant `CODECOPY` that ends the word at `0x40` replaces its last bytes with the copied

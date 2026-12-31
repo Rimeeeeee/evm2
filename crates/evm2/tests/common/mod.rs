@@ -148,9 +148,10 @@ pub(crate) fn assert_validation_error(
     assert_eq!(evm.transact(tx).unwrap_err(), expected, "execution");
 }
 
-/// Constructs a proof with a fixed claim prefix and a borrowed witness copied into wire data.
+/// Constructs a proof with a 32-byte key and message and the supplied witness bytes.
 pub(crate) fn proof(target: Address, key: B256, msg: B256, witness: &[u8]) -> Frame {
-    let mut data = key.to_vec();
+    let mut data = vec![32, 32];
+    data.extend_from_slice(key.as_slice());
     data.extend_from_slice(msg.as_slice());
     data.extend_from_slice(witness);
     Frame {

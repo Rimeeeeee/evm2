@@ -265,6 +265,10 @@ evm_features! {
     EIP7851,
     /// Applies [EIP-8151](https://eips.ethereum.org/EIPS/eip-8151) recovery restrictions.
     EIP8151,
+    /// Applies [EIP-4758](https://eips.ethereum.org/EIPS/eip-4758) SENDALL.
+    ///
+    /// Default: on since Bogota.
+    EIP4758,
 }
 
 #[cfg(test)]
