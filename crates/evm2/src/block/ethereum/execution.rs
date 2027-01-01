@@ -457,7 +457,7 @@ pub fn post_execution_system_call_state_changes<T: EvmTypes>(
         );
     }
 
-    if spec_id.enables(SpecId::HEZE) {
+    if spec_id.enables(SpecId::BOGOTA) {
         for (address, request_type) in [
             (VALIDATOR_PQ_REGISTRATION_REQUEST_ADDRESS, VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE),
             (BUILDER_PQ_REGISTRATION_REQUEST_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_TYPE),

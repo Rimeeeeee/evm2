@@ -358,8 +358,8 @@ fn zero_reward_removes_empty_account_from_spurious_dragon() {
 }
 
 #[test]
-fn pq_registration_calls_start_at_heze() {
-    for spec in [SpecId::AMSTERDAM, SpecId::HEZE] {
+fn pq_registration_calls_start_at_bogota() {
+    for spec in [SpecId::AMSTERDAM, SpecId::BOGOTA] {
         let mut evm = evm_with(spec, 0, database());
         for (address, value) in [
             (BUILDER_DEPOSIT_REQUEST_ADDRESS, 3),
@@ -388,7 +388,7 @@ fn pq_registration_calls_start_at_heze() {
         let output = EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder)
             .finish()
             .unwrap();
-        let expected = if spec == SpecId::HEZE { 6 } else { 4 };
+        let expected = if spec == SpecId::BOGOTA { 6 } else { 4 };
         assert_eq!(output.result.requests.len(), expected - 2);
         for (request, value) in output.result.requests.iter().zip(3..=expected as u8) {
             assert_eq!(request.as_ref(), &[value, value]);
@@ -430,7 +430,7 @@ fn pq_registration_rejects_missing_code_and_failed_calls() {
                     );
                 }
             }
-            let evm = evm_with(SpecId::HEZE, 0, database);
+            let evm = evm_with(SpecId::BOGOTA, 0, database);
             let error =
                 EthBlockExecutor::new(evm, ctx(), EthBlockRules::default(), EthReceiptBuilder)
                     .finish()
